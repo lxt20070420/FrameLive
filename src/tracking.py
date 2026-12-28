@@ -22,6 +22,8 @@ def settings(values=None):
     for key, (default, low, high, _) in LIMITS.items():
         v = values.get(key) if isinstance(values, dict) else None
         result[key] = type(default)(v) if type(v) in (float, int) and low <= v <= high else default
+    if isinstance(values, dict) and values.get('motionCompensation') is True:
+        result['motionCompensation'] = True
     return result
 
 
@@ -82,6 +84,53 @@ class HorizontalFilter:
         return self.direction * min(abs(self.v), abs(rate)*1.15)
 
 
+class PanVelocity:
+    """Measure travel relative to scenery over a time window, not a frame count."""
+    def __init__(self, q):
+        self.window = max(.045, min(.090, .065 * (25000 / q)**.25))
+        self.samples = deque(maxlen=64)
+        self.velocity = 0.
+        self.last_valid = None
+
+    def update(self, stamp, dt, delta, pan):
+        if pan is None or not math.isfinite(pan):
+            if self.last_valid is None or stamp-self.last_valid > .030:
+                self.samples.clear()
+                self.velocity = 0.
+            else:
+                # A missing optical measurement is not a zero-velocity sample.
+                self.velocity *= math.exp(-dt/.045)
+            return self.velocity
+        movement = delta + pan
+        self.last_valid = stamp
+        if abs(movement) > 3 + 1500*dt:
+            self.samples.clear()
+            self.velocity = 0.
+            return 0.
+        self.samples.append((stamp, dt, movement))
+        while stamp-self.samples[0][0] >= self.window:
+            self.samples.popleft()
+        # Cancel old momentum quickly, but require confirmation before reversing.
+        recent = [s for s in self.samples if stamp-s[0] < .018]
+        net = sum(s[2] for s in recent)
+        elapsed = sum(s[1] for s in recent)
+        if self.velocity and (net*math.copysign(1.,self.velocity) < -1.5 or
+                              (elapsed >= .016 and abs(net) < .65)):
+            self.velocity = 0.
+            self.samples.clear()
+            return 0.
+        span = sum(s[1] for s in self.samples)
+        travel = sum(s[2] for s in self.samples)
+        if span >= .022 and len(self.samples) >= 2:
+            # A detection alternating by one pixel around the same centre
+            # spans two pixels without representing sustained travel.
+            if abs(travel) < max(3., .60*sum(abs(s[2]) for s in self.samples)):
+                self.velocity = 0.
+            else:
+                self.velocity = max(-1500., min(1500., travel/span))
+        return self.velocity
+
+
 class Controller:
     """Estimate motion still in transit separately from the observed head."""
     def __init__(self, params, speed, feedback):
@@ -91,6 +140,11 @@ class Controller:
         self.gain = params['strength'] * speed / 175
         self.commands = deque()
         self.feedback = feedback
+        self.compensate = params.get('motionCompensation', False)
+        self.fallback = None
+        self.turns = deque(maxlen=6)
+        self.last_sign = 0
+        self.horizontal_gain = 1.
         self.delay = params['feedbackMs']/1000
         self.probe = None
         self.stamp = None
@@ -151,7 +205,41 @@ class Controller:
         self.confirmed = False
         self.stride = 0.
         self.braking = False
-        if changed or self.filter is None or not 0 < dt <= .025:
+        if self.compensate and (self.first or self.filter is None):
+            self.pan_samples.clear()
+            self.pan_ratio = self.horizontal_gain = 1.
+            self.filter = PanVelocity(self.params['noiseQ'])
+            self.fallback = None
+            self.turns.clear()
+            self.last_sign = 0
+        elif self.compensate:
+            if self.feedback and pan is not None:
+                self._update_scale(stamp, camera, pan)
+                # External camera movement must not cause runaway inverse gain.
+                self.pan_ratio = min(1.5, max(.70, self.pan_ratio))
+            old = self.filter.velocity
+            v = self.filter.update(stamp,dt,xy[0]-previous_xy[0],pan)
+            # With no texture for a sustained interval, discard the optical
+            # estimate. Start a fresh, conservative estimate from the observed
+            # centres and previously issued steps, as in the legacy controller.
+            if self.feedback and pan is None and not self.filter.samples and dt <= .025:
+                if self.fallback is None:
+                    self.fallback = HorizontalFilter(xy[0])
+                    self.pan_samples.clear()
+                else:
+                    self.fallback.update(xy[0],dt,camera*self.pan_ratio,self.params['noiseQ'])
+                    v = self.fallback.velocity() * .75
+            else:
+                self.fallback = None
+            self.braking = bool(old and old*v <= 0)
+            cap = min(width, self.params['maxLead'])
+            self.lead = max(-cap, min(cap, v*self.params['leadMs']/1000))
+            if self.lead:
+                # One output interval of travel, separate from latency prediction.
+                self.stride = math.copysign(min(abs(self.lead), abs(v)*min(.020,max(.008,dt))), v)
+            self.confirmed = bool(pan is not None and abs(pan) >= .75 and
+                                  pan*camera > 0 and pan*v > 0)
+        elif changed or self.filter is None or not 0 < dt <= .025:
             self.pan_samples.clear()
             self.pan_ratio = 1.
             self.filter = HorizontalFilter(xy[0])
@@ -297,7 +385,20 @@ class Controller:
         t = min(1., distance/self.params['rampPx'])
         curve = t*t*(3-2*t)
         gain = self.gain * (.78 + .52*curve) * self.damping
-        if self.stride:
+        if self.compensate and self.stamp is not None:
+            # Distinguish repeated reversals of the residual from a single turn.
+            if abs(x) >= 3:
+                sign = 1 if x > 0 else -1
+                if self.last_sign and self.last_sign != sign:
+                    self.turns.append(self.stamp)
+                self.last_sign = sign
+            while self.turns and self.stamp-self.turns[0] > .25:
+                self.turns.popleft()
+            self.horizontal_gain = 1. / (1. + .45*max(0,len(self.turns)-1))
+            ax = ax*gain*self.horizontal_gain + self.stride*self.scale[0]
+            if abs(dy) <= 2:
+                ay = 0.
+        elif self.stride:
             # Velocity feed-forward plus a damped position correction. Brake
             # if the prediction would cross beyond the near-centre band.
             correction = self.gain * (.65 + .55*min(1., abs(x)/14))
@@ -310,7 +411,7 @@ class Controller:
             if self.lead * dx > 0:
                 ax *= 1 + .5*min(1., abs(self.lead)/4)*(1-curve)
             ax *= gain
-        if self.braking and ax*self.pending[0] < 0:
+        if not self.compensate and self.braking and ax*self.pending[0] < 0:
             ax = x*self.scale[0]*min(.55, 1.8*self.gain)
         ax /= self.pan_ratio
         ay *= gain

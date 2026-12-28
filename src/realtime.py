@@ -123,7 +123,8 @@ def bounds(hwnd,frame_size):
 class BackgroundMotion:
     """Estimate horizontal pan from two bands on either side of the reticle."""
 
-    def __init__(self):
+    def __init__(self, wide=False):
+        self.wide = wide
         self.last = None
 
     def measure(self, frame, size, stamp):
@@ -133,16 +134,18 @@ class BackgroundMotion:
             return None
         # Pick textured points separately on both sides. A uniform sampling
         # grid often lands on a blank wall. Exclude the moving centre.
-        strip = frame[h//4:3*h//4,w//6:5*w//6]
+        # In a scoped view the inner bands can both be part of a fixed sight.
+        strip = frame[h//6:2*h//3,:] if self.wide else frame[h//4:3*h//4,w//6:5*w//6]
         patch = cv2.resize(strip,(384,144),interpolation=cv2.INTER_LINEAR)
         gray = cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
         old = self.last
         self.last = gray, stamp, size
-        if old is None or old[2] != size or not 0 < stamp-old[1] <= .025:
+        if old is None or old[2] != size or not 0 < stamp-old[1] <= (.050 if self.wide else .025):
             return None
         parts = []
-        for start in (0,254):
-            points = cv2.goodFeaturesToTrack(old[0][:,start:start+130],26,.005,7,blockSize=3)
+        band = 88 if self.wide else 130
+        for start in (0,384-band):
+            points = cv2.goodFeaturesToTrack(old[0][:,start:start+band],26,.005,7,blockSize=3)
             if points is None or len(points)<3:
                 return None
             points[:,:,0] += start
@@ -171,7 +174,7 @@ class Stream:
         self.link=link
         self.accel='cpu'
         self.processing=''
-        self.background=BackgroundMotion()
+        self.background=BackgroundMotion(bool(link and link.motion.controller.compensate))
         self.gesture=clock() if link and link.automatic else None
         self.stop=Event();self.wake=Event();self.lock=Lock()
         self.frame=None;self.result=None;self.preview=None;self.error=''

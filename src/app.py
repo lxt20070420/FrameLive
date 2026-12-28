@@ -294,7 +294,7 @@ class Panel(QWidget):
         for i,(title,keys) in enumerate([
                 ('视频源',['检测模型','模型输入','推理引擎','预处理','画面来源','设备 / 窗口','采集请求','识别区域']),
                 ('检测',['置信度','头部阈值','头框大小','水平微调','垂直微调','截图标记','识别类别','偏移应用']),
-                ('跟随',['速度','水平换算','垂直换算','定位力度','变速距离','锁定防抖','反馈延迟','预测时间','预测上限','过程噪声 Q']),
+                ('跟随',['速度','水平换算','垂直换算','定位力度','变速距离','锁定防抖','反馈延迟','预测时间','预测上限','过程噪声 Q','水平运动补偿']),
                 ('输出',['输出模式','位移参照','跟随方式','已存热键','自动扳机','范围半径','本机 UDP','回放标记','串口','波特率'])]):
             card=Readout(title,keys,lambda checked=False,n=i:self.tabs.setCurrentIndex(n))
             self.cards.append(card)
@@ -365,7 +365,8 @@ class Panel(QWidget):
         self.cards[1].fill([self.controls[k].field.text() for k in ('conf','headConf','headSize','dx','dy','ms')]+[
             model_panel.summary(s.get('selection')),
             '不启用' if card else '窗口悬浮层'])
-        self.cards[2].fill([f'{self.speed.currentData()}%']+[self.fields[k].field.text() for k in tracking.LIMITS])
+        self.cards[2].fill([f'{self.speed.currentData()}%']+[self.fields[k].field.text() for k in tracking.LIMITS]+
+                           ['开启' if self.compensation.isChecked() else '关闭'])
         self.cards[3].fill([self.mode.currentText() if supported else '仅画面识别',
             ('固定画面中心' if card and self.reference.currentData()=='centre' else '上一帧目标') if using else '—',
             '自动' if auto else '按住热键' if using or (supported and self.marks.isChecked()) else '—',
@@ -480,6 +481,11 @@ class Panel(QWidget):
                          self.cfg.get('followSpeed',secondary.DEFAULT_SPEED))
         self.speed.currentIndexChanged.connect(self.configure)
         row(group,self.speed,self.flat('恢复默认',self.reset_follow)).setStretch(0,1)
+        self.compensation=QCheckBox('水平运动补偿')
+        self.compensation.setToolTip('利用两侧背景估计真实横移，连续左右修正时降低力度。过程噪声 Q 控制平滑窗口。')
+        self.compensation.setChecked(self.tuning.get('motionCompensation',False))
+        self.compensation.toggled.connect(self.configure)
+        group.addWidget(self.compensation)
         self.fields={}
         for key,title,unit,tip in [
                 ('scaleX','水平换算','', '每像素对应的横向计数。'),
@@ -502,6 +508,7 @@ class Panel(QWidget):
         v.addStretch()
 
     def reset_follow(self):
+        self.compensation.setChecked(False)
         self.speed.setCurrentIndex(self.speed.findData(secondary.DEFAULT_SPEED))
         for field in self.fields.values():field.reset()
 
@@ -742,7 +749,8 @@ class Panel(QWidget):
             x=slider.value()
             if k not in ('dx','dy'):rt.state[k]=x
         rt.state['offset']=(self.sliders['dx'].value(),self.sliders['dy'].value())
-        self.tuning=tracking.settings({k:w.value() for k,w in self.fields.items()})
+        self.tuning=tracking.settings(dict(motionCompensation=self.compensation.isChecked(),
+                                           **{k:w.value() for k,w in self.fields.items()}))
         self.curve.set_params(self.tuning,self.speed.currentData(),rt.state['aimRadius'])
         self.refresh_pages()
         rt.state['preprocess']=self.preprocess.currentData()
