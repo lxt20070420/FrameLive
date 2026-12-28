@@ -1,0 +1,26 @@
+# Machine-specific environments, caches and hardware preferences
+.venv*/
+__pycache__/
+*.py[cod]
+*.engine
+*.plan
+*.cache
+*.log
+*.tmp
+*.zip
+*.app/
+build/
+dist/
+.idea/
+.vscode/
+.DS_Store
+.env*
+*.pem
+*.key
+*.pfx
+settings*.json
+gpu-compat.json
+profiles/
+profiles-mac/
+benchmark*.json
+.framelive/
