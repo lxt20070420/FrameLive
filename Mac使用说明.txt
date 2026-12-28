@@ -1,5 +1,8 @@
 FrameLive   /   Apple Silicon 画面识别版
 
+完整参数手册见仓库 README.md 的「Mac 版」「模型类别」「检测」和「配置管理」。使用独立压缩包时可登录 GitHub 查看。
+https://github.com/lxt20070420/FrameLive/blob/main/README.md#mac-版
+
 启动
 将整个文件夹解压到 Mac 用户目录下可写的位置。需要 Apple 芯片、macOS 14 或更高版本、原生 Python 3.12。
 首次双击 MacBook启动.command，联网安装依赖并在本机生成 FrameLive.app。保留应用与 models 文件夹并排。以后可直接打开 FrameLive.app。
