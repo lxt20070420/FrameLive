@@ -24,6 +24,8 @@ import secondary
 import tracking
 from preview import Preview, icon
 from serial_check import SerialCheck
+import maintenance
+from update_panel import Updates
 
 FILE=Path(__file__).resolve().parent.parent/'settings.json'
 
@@ -203,7 +205,8 @@ class Panel(QWidget):
         self.profiles=button('配置管理',self.manage_profiles)
         self.profiles.setToolTip('工作区来源 · '+str(self.cfg['profileName']))
         self.test_port=button('串口测试',self.open_serial_check)
-        row(outer,logo,label('FrameLive','brand'),label('   /   视频识别','small'),None,self.profiles,self.test_port,self.saved,self.indicator)
+        self.updates=button('更新与环境',self.open_updates)
+        row(outer,logo,label('FrameLive','brand'),label('   /   视频识别','small'),None,self.profiles,self.test_port,self.updates,self.saved,self.indicator)
         body=QHBoxLayout()
         body.setSpacing(13)
         outer.addLayout(body,1)
@@ -587,6 +590,19 @@ class Panel(QWidget):
         self.cfg['port']=self.port.currentData()
         self.configure()
 
+    def open_updates(self):
+        if rt.state['busy'] or rt.state['live'] or self.closing:return
+        self.save()
+        self.pulse.stop()
+        dialog=Updates(self)
+        try:
+            if dialog.exec()==QDialog.Accepted and dialog.action:
+                QApplication.instance().maintenance_action=dialog.action
+                self.close()
+        finally:
+            dialog.deleteLater()
+            if not self.closing:self.pulse.start()
+
     def open_serial_check(self):
         if rt.state['live'] or self.closing:return
         dialog=SerialCheck(self,self.port.currentData(),self.baud.currentData())
@@ -819,6 +835,8 @@ class Panel(QWidget):
                                  (not remote and s['track']['key']['code']==1))
         needs_port=serial or remote
         idle=not (s['busy'] or s['pending'])
+        self.updates.setEnabled(idle and not live)
+        self.updates.setToolTip('同步 GitHub、安装依赖和驱动' if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
         self.profiles.setEnabled(idle and not live and self.model.isEnabled())
         choice=s.get('selection')
@@ -1089,7 +1107,9 @@ def main():
     rt.initialize(app)
     app.aboutToQuit.connect(rt.shutdown)
     app.panel.show()
-    return app.exec()
+    result=app.exec()
+    maintenance.on_exit(getattr(app,'maintenance_action',None))
+    return result
 
 
 if __name__=='__main__':
