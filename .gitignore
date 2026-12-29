@@ -22,5 +22,6 @@ settings*.json
 gpu-compat.json
 profiles/
 profiles-mac/
+recordings/
 benchmark*.json
 .framelive/

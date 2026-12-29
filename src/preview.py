@@ -32,12 +32,37 @@ def icon():
     return QIcon(image)
 
 
+def draw_live(p, surface, item, mark, radius):
+    """Render the same overlay on a preview widget or a recording image."""
+    frame,boxes,w,h,_,_,_=item
+    fmt=QImage.Format_BGR888 if frame.shape[2]==3 else QImage.Format_RGB32
+    image=QImage(frame.data,frame.shape[1],frame.shape[0],frame.strides[0],fmt)
+    rect,scale=draw_preview(p,surface,image)
+    # Live detections are in full-source pixels, even for a padded patch.
+    x,y,_,_=realtime.native_region(w,h)
+    p.setClipRect(rect)
+    p.translate(rect.left()-x*scale,rect.top()-y*scale)
+    if radius is not None:
+        rt.draw_range(p,w,h,radius,scale)
+    for l,t,r,b,_,kind in boxes:
+        p.setPen(QPen(QColor(COLORS[kind]),1 if min(r-l,b-t)*scale<18 else 2))
+        p.drawRect(QRectF(l*scale,t*scale,(r-l)*scale,(b-t)*scale))
+    rt.draw_class_labels(p,boxes,w,h,scale)
+    if mark:
+        x,y=int(w*scale/2),int(h*scale/2)
+        p.setPen(QColor('#e3eded'))
+        p.drawLine(x-6,y,x+6,y)
+        p.drawLine(x,y-6,x,y+6)
+        rt.draw_marks(p,mark,w*scale,h*scale,1/scale)
+
+
 class Preview(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumSize(300,210)
         self.still=QImage()
         self.item=self.mark=None
+        self.recorder=None
         self.card=False
 
     def sync(self):
@@ -53,6 +78,11 @@ class Preview(QWidget):
                     mark=(visible[2],)
             elif rt.overlay.marks_visible:
                 mark=tuple(((l+r)/2,(t+b)/2) for l,t,r,b,_,k in item[1] if k==HEAD)
+        if self.recorder:
+            if obj is not self.recorder.stream or obj.stop.is_set():
+                self.recorder.stop()
+            else:
+                self.recorder.latest=(item,mark,obj.link.radius if obj.link else None)
         if self.item is not item or mark!=self.mark:
             self.item,self.mark=item,mark
             self.update()
@@ -62,35 +92,15 @@ class Preview(QWidget):
         try:
             p.fillRect(self.rect(),QColor('#0d131c'))
             if self.item:
-                frame,boxes,w,h,_,_,stamp=self.item
-                fmt=QImage.Format_BGR888 if frame.shape[2]==3 else QImage.Format_RGB32
-                image=QImage(frame.data,frame.shape[1],frame.shape[0],frame.strides[0],fmt)
+                obj=rt.stream
+                draw_live(p,self,self.item,self.mark,obj.link.radius if obj and obj.link else None)
+                stamp=self.item[-1]
+                if obj and obj.card and stamp>=obj.metrics.start:
+                    rt.state['draw']=round(1000*(time.perf_counter()-stamp),1)
             elif not rt.state['live'] and not self.still.isNull():
-                image=self.still
+                draw_preview(p,self,self.still)
             else:
                 self.empty(p)
-                return
-            rect,scale=draw_preview(p,self,image)
-            if not self.item:return
-            obj=rt.stream
-            # Live detections are in full-source pixels, even for a padded patch.
-            x,y,_,_=realtime.native_region(w,h)
-            p.setClipRect(rect)
-            p.translate(rect.left()-x*scale,rect.top()-y*scale)
-            if obj and obj.link:
-                rt.draw_range(p,w,h,obj.link.radius,scale)
-            for l,t,r,b,_,kind in boxes:
-                p.setPen(QPen(QColor(COLORS[kind]),1 if min(r-l,b-t)*scale<18 else 2))
-                p.drawRect(QRectF(l*scale,t*scale,(r-l)*scale,(b-t)*scale))
-            rt.draw_class_labels(p,boxes,w,h,scale)
-            if self.mark:
-                x,y=int(w*scale/2),int(h*scale/2)
-                p.setPen(QColor('#e3eded'))
-                p.drawLine(x-6,y,x+6,y)
-                p.drawLine(x,y-6,x,y+6)
-                rt.draw_marks(p,self.mark,w*scale,h*scale,1/scale)
-            if obj and obj.card and stamp>=obj.metrics.start:
-                rt.state['draw']=round(1000*(time.perf_counter()-stamp),1)
         finally:
             p.end()
 

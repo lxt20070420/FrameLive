@@ -5,12 +5,12 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, QBuffer, QIODevice, QSaveFile
-from PySide6.QtGui import QImage, QKeySequence
+from PySide6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, QBuffer, QIODevice, QSaveFile, QUrl
+from PySide6.QtGui import QImage, QKeySequence, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
     QPushButton, QTabWidget, QVBoxLayout, QWidget, QSizePolicy,
-    QDialog, QGridLayout
+    QDialog, QGridLayout, QMessageBox
 )
 
 from panel_widgets import (Parameter, Trend, ResponseChart, Readout, LatencyChart,
@@ -23,11 +23,13 @@ import runtime as rt
 import secondary
 import tracking
 from preview import Preview, icon
+from recording import Recording
 from serial_check import SerialCheck
 import maintenance
 from update_panel import Updates
 
 FILE=Path(__file__).resolve().parent.parent/'settings.json'
+RECORDINGS=FILE.parent/'recordings'
 
 def model_key(state):
     choice=state.get('selection')
@@ -278,11 +280,20 @@ class Panel(QWidget):
         layout.setContentsMargins(0,8,0,0)
         layout.setSpacing(6)
         self.res=label('视频预览','small')
-        self.legend=label('■  身体')
+        self.legend=label('■ 其他')
         self.legend.setStyleSheet('color:#52dbed')
-        self.head_legend=label('■  头部')
+        self.head_legend=label('■ 头部')
         self.head_legend.setStyleSheet('color:#ff8191')
-        row(layout,self.res,None,self.legend,self.head_legend)
+        self.saved_until=0
+        self.record_btn=button('开始录制',self.toggle_recording)
+        self.record_btn.setEnabled(False)
+        self.record_btn.setToolTip('开始识别并出现实时画面后，可录制带标注的预览视频')
+        self.folder_btn=button('打开目录',self.open_recordings)
+        self.folder_btn.setToolTip(str(RECORDINGS))
+        self.folder_btn.setEnabled(RECORDINGS.is_dir())
+        self.record_btn.setObjectName('smallButton')
+        self.folder_btn.setObjectName('flat')
+        row(layout,self.res,None,self.legend,self.head_legend,self.record_btn,self.folder_btn)
         self.view=Preview()
         layout.addWidget(self.view,1)
         overview,box=scroll_page()
@@ -830,7 +841,6 @@ class Panel(QWidget):
         self.output_fields.setEnabled(output)
         self.output_hint.setVisible(not output)
         self.output_hint.setText('仅显示检测框。请在「视频源 → 类别与瞄准」中选择头部和瞄准类别。')
-        self.legend.setText('■  其他')
         self.conf_caption.setText('非头部置信度')
         card=self.source.currentData()=='card'
         mode=self.mode.currentData() if output else 'off'
@@ -846,7 +856,7 @@ class Panel(QWidget):
         self.updates.setEnabled(idle and not live)
         self.updates.setToolTip('同步 GitHub、安装依赖和驱动' if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
-        self.profiles.setEnabled(idle and not live and self.model.isEnabled())
+        self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
         self.rescan.setEnabled(idle and not live and self.model.isEnabled())
         self.class_button.setEnabled(idle and not live and bool(choice) and s['ready'])
@@ -934,6 +944,54 @@ class Panel(QWidget):
         for w in (self.shot,self.open_file):w.setEnabled(idle and s['ready'])
         for w in (self.toggle,self.export):w.setEnabled(bool(rt.png) and idle)
 
+    def open_recordings(self):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(RECORDINGS))):
+            QMessageBox.warning(self,'无法打开录像目录',str(RECORDINGS))
+
+    def toggle_recording(self):
+        if self.view.recorder:
+            self.view.recorder.stop()
+            self.update_recording()
+            return
+        stream=rt.stream
+        self.view.sync()
+        if not stream or stream.stop.is_set() or not rt.state['live'] or not self.view.item:
+            self.update_recording()
+            return
+        recorder=Recording(RECORDINGS,stream)
+        self.view.recorder=recorder
+        self.view.sync()
+        recorder.finished.connect(self.recording_finished)
+        self.res.setStyleSheet('color:#ff798a')
+        recorder.start()
+        self.update_recording()
+
+    def recording_finished(self):
+        recorder=self.view.recorder
+        if not recorder:return
+        self.view.recorder=None
+        self.saved_until=0 if recorder.error else time.perf_counter()+5
+        self.res.setStyleSheet('')
+        self.folder_btn.setEnabled(RECORDINGS.is_dir())
+        self.folder_btn.setToolTip(str(RECORDINGS if recorder.error else recorder.path))
+        self.update_recording()
+        recorder.deleteLater()
+        if recorder.error:
+            QMessageBox.warning(self,'录制失败',recorder.error)
+
+    def update_recording(self):
+        recorder=self.view.recorder
+        if recorder:
+            stopping=recorder.stopping.is_set() or recorder.stream.stop.is_set()
+            seconds=int(time.perf_counter()-recorder.started_at)
+            self.record_btn.setText('保存中…' if stopping else '结束录制')
+            self.record_btn.setEnabled(not stopping)
+            self.res.setText('正在保存录像…' if stopping else f'● 录制中 {seconds//60:02d}:{seconds%60:02d}')
+        else:
+            self.record_btn.setText('开始录制')
+            self.record_btn.setEnabled(bool(rt.state['live'] and self.view.item))
+            self.res.setText('录像已保存' if time.perf_counter()<self.saved_until else '中心预览 640×640')
+
     def start_stop(self):
         if rt.state['live']:
             rt.stop_live()
@@ -1006,7 +1064,7 @@ class Panel(QWidget):
         mode=self.mode.currentData()
         if mode!='off' and self.hotkey.currentData():
             key='主机'+secondary.HOST_KEYS[self.hotkey.currentData()]
-        self.res.setText('中心预览  ·  640 × 640')
+        self.update_recording()
         if obj:
             item=obj.preview
             self.res.setToolTip(f'视频源 {item[2]} × {item[3]}' if item else '')
@@ -1098,6 +1156,10 @@ class Panel(QWidget):
             self.poll.stop()
             self.pulse.stop()
             self.view_timer.stop()
+            if self.view.recorder:
+                self.view.recorder.stop()
+                self.view.recorder.wait()
+                self.recording_finished()
             self.save()
             rt.overlay.hide()
             QApplication.instance().removeEventFilter(self)
