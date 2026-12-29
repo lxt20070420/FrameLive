@@ -5,13 +5,14 @@ from model_catalog import Selection,load_selection,disable_cuda
 from PySide6.QtWidgets import QApplication,QWidget
 from PySide6.QtGui import QPainter,QColor,QPen
 from PySide6.QtCore import Qt,QTimer,QRectF,Signal
-from detector import HEAD, COLORS, WIDTH, HEIGHT, counts, detect, native_region, Box, is_head, CudaContextError
+from detector import (COLORS, WIDTH, HEIGHT, counts, detect, native_region, Box, is_head,
+                      CudaContextError, visible_boxes, target_point)
 import realtime
 from PySide6.QtGui import QPolygonF
 from PySide6.QtCore import QPointF
 import secondary
 stream=None
-state=dict(status='正在验证显卡…',ready=False,busy=False,conf=35,headConf=35,headSize=90,ms=3000,version=0)
+state=dict(status='正在加载模型…',ready=False,busy=False,conf=35,headConf=35,headSize=90,ms=3000,version=0)
 png=original=b''
 jobs=queue.Queue()
 events=queue.Queue()
@@ -33,7 +34,7 @@ def note(message):
 
 @lru_cache(maxsize=1)
 def label_font():
-    try:return ImageFont.truetype('msyh.ttc',14)
+    try:return ImageFont.truetype('/System/Library/Fonts/PingFang.ttc' if realtime.IS_MAC else 'msyh.ttc',14)
     except OSError:return ImageFont.load_default(size=14)
 
 
@@ -144,7 +145,7 @@ def worker(on_result=None):
         if isinstance(data,realtime.Stream):
             error=''
             try:
-                if not data.stop.is_set():data.run(model,state,None if data.card else on_result)
+                if not data.stop.is_set():data.run(model,state,None if data.card or data.video else on_result)
             except CudaContextError as e:
                 recover(state['selection'],e)
                 error=state['status']
@@ -166,6 +167,7 @@ def worker(on_result=None):
                     img=ImageOps.exif_transpose(f).convert('RGB')
             else:img=data
             boxes=detect(model,img,state['conf']/100,head_threshold=state['headConf']/100,head_size=state['headSize'])
+            boxes=visible_boxes(boxes)
             elapsed=round((time.perf_counter()-start)*1000)
             if screen:
                 if isinstance(screen,tuple):
@@ -231,7 +233,7 @@ class Overlay(QWidget):
         if not self.isVisible():self.show()
         # Qt rounds widget coordinates at fractional DPI. Correct for the actual
         # physical origin instead of scaling the detections to a rounded size.
-        origin=realtime.client_origin(int(self.winId())) or rect[:2]
+        origin=rect[:2] if realtime.IS_MAC else realtime.client_origin(int(self.winId())) or rect[:2]
         self.shift=(rect[0]-origin[0]+offset[0],rect[1]-origin[1]+offset[1])
         self.update()
     def paintEvent(self,event):
@@ -254,7 +256,7 @@ class Overlay(QWidget):
         if live and stream and stream.link:
             draw_range(p,*self.size_px,stream.link.radius)
         for l,t,r,b,_,kind in self.boxes:
-            p.setPen(QPen(QColor(COLORS[kind]),1 if min(r-l,b-t)<(24 if kind==HEAD else 12) else 2))
+            p.setPen(QPen(QColor(COLORS[kind]),1 if min(r-l,b-t)<(24 if is_head(kind) else 12) else 2))
             p.drawRect(QRectF(l,t,r-l,b-t))
         draw_class_labels(p,self.boxes,*self.size_px)
         if live and self.pointer:
@@ -266,7 +268,7 @@ class Overlay(QWidget):
             draw_marks(p,[self.pointer],self.width(),self.height(),ratio)
         elif live and self.marks_visible:
             # Positions already share the box transform. Keep arrows at logical size.
-            points=[((l+r)/2,(t+b)/2) for l,t,r,b,_,kind in self.boxes if kind==HEAD]
+            points=[p for box in self.boxes if (p:=target_point(box,self.size_px)) is not None]
             p.scale(ratio,ratio)
             draw_marks(p,points,self.width(),self.height(),ratio)
         p.end()
@@ -336,7 +338,7 @@ def trigger(source):
     if state['pending'] or closing.is_set():return
     note('收到 '+source)
     with lock:
-        if not state['ready']:note('GPU 未就绪');return
+        if not state['ready']:note('模型未就绪');return
         if state['busy']:note('上一张仍在处理中');return
         state['busy']=True
     visible=overlay.isVisible();overlay.hide()
@@ -354,7 +356,7 @@ def render():
     if not obj:
         if last_live is not None:overlay.hide();last_live=None
         return
-    if obj.card:
+    if obj.card or obj.video:
         overlay.hide()
         last_live=None
         item=obj.result
@@ -391,18 +393,18 @@ def update_marks(item):
     point=None
     if obj and isinstance(obj.link,secondary.Link):
         if not obj.link.host_button and not obj.link.automatic:
-            obj.update_key(bool(ctypes.windll.user32.GetAsyncKeyState(key['code']) & 0x8000))
+            obj.update_key(bool(realtime.key_down(key['code'])))
         if item is not None:point=obj.pointer(item[0])
         status=obj.link.status
     elif not state.get('hasTargets') or not settings['enabled']:
         status='未启用'
     elif item is None or obj is None:
         status='等待视频源提供新画面'
-    elif not ctypes.windll.user32.GetAsyncKeyState(key['code']) & 0x8000:
+    elif not realtime.key_down(key['code']):
         status='按住 '+key['name']+' 显示箭头'
     else:
-        visible=any(box[-1]==HEAD for box in item[1])
-        status='正在显示头部箭头' if visible else '未检测到头部'
+        visible=any(target_point(box,item[2]) is not None for box in item[1])
+        status='正在显示瞄准点' if visible else '没有可显示的瞄准点'
     settings['status']=status
     if overlay.marks_visible!=visible or overlay.pointer!=point:
         overlay.marks_visible=visible
@@ -417,6 +419,16 @@ def tick():
     update_marks(render())
 
 def single_instance():
+    if realtime.IS_MAC:
+        import fcntl
+        from maintenance import LOCAL
+        LOCAL.mkdir(exist_ok=True)
+        guard=(LOCAL/'panel.lock').open('a+b')
+        try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            guard.close()
+            return None
+        return guard
     from ctypes import wintypes
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
     kernel.CreateMutexW.restype=wintypes.HANDLE
@@ -438,7 +450,7 @@ def start_live(handle,card,mode,port,baud,udp,reference='previous',speed=100,hos
     global stream
     if state['busy'] or state['pending'] or not state['ready']:return
     # Class selection is per model. A visual-only head must not enable output.
-    if not state['hasTargets']:
+    if not state['hasTargets'] or isinstance(handle,str):
         mode,udp='off',False
     trigger=bool(trigger is True and card and mode!='off' and reference=='centre')
     if trigger and not host_button and state['track']['key']['code']==1:

@@ -2,6 +2,7 @@
 import json
 import socket
 import time
+from detector import target_point
 
 ADDRESS = ('127.0.0.1', 47831)
 
@@ -17,11 +18,13 @@ class Publisher:
     def send(self, event, size=None, boxes=(), rect=None, offset=(0, 0), age_ms=0):
         self.seq += 1
         heads = []
-        for l, t, r, b, score, kind in boxes:
-            if kind != 'Head':
+        # Keep the legacy wire key for existing receivers.
+        for box in boxes:
+            point = target_point(box, size)
+            if point is None:
                 continue
-            x, y = (l+r)/2, (t+b)/2
-            heads.append(dict(x=x, y=y, confidence=score,
+            x, y = point
+            heads.append(dict(x=x, y=y, confidence=box[4],
                               screen_x=rect[0]+x+offset[0] if rect else None,
                               screen_y=rect[1]+y+offset[1] if rect else None))
         packet = dict(event=event, seq=self.seq, timestamp_ms=time.time_ns()//1_000_000,

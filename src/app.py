@@ -1,5 +1,4 @@
 """FrameLive desktop application. The GUI owns configuration and session lifetime."""
-import ctypes
 import json
 import sys
 import time
@@ -28,7 +27,13 @@ from serial_check import SerialCheck
 import maintenance
 from update_panel import Updates
 
-FILE=Path(__file__).resolve().parent.parent/'settings.json'
+IS_MAC=realtime.IS_MAC
+if IS_MAC:
+    import mac_ui
+    from mac_desktop import virtual_key
+
+DEVICE,PORT,WINDOW=('macDevice','macPort','macWindow') if IS_MAC else ('device','port','window')
+FILE=catalog.ROOT/'settings.json'
 RECORDINGS=FILE.parent/'recordings'
 
 def model_key(state):
@@ -156,7 +161,10 @@ class Panel(QWidget):
         self.restore()
         self.last_metrics={}
         self.build()
-        self.setStyleSheet(STYLES)
+        styles=STYLES
+        if IS_MAC:
+            styles=styles.replace('Microsoft YaHei UI','PingFang SC').replace('Segoe UI','Helvetica Neue')
+        self.setStyleSheet(styles)
         self.setMinimumSize(920,630)
         screen=QApplication.primaryScreen().availableGeometry()
         self.resize(min(screen.width()-36,number(self.cfg.get('width'),1176,920,5000)),
@@ -268,7 +276,8 @@ class Panel(QWidget):
         self.run.setObjectName('run')
         self.run.setEnabled(False)
         right.addWidget(self.run)
-        self.footer=label('F12  截图或停止识别     ·     Ctrl + V  粘贴图片','small')
+        self.paste_key='⌘ + V' if IS_MAC else 'Ctrl + V'
+        self.footer=label(f'F12  截图或停止识别     ·     {self.paste_key}  粘贴图片','small')
         outer.addWidget(self.footer)
 
     def setup_pages(self,inner):
@@ -280,10 +289,12 @@ class Panel(QWidget):
         layout.setContentsMargins(0,8,0,0)
         layout.setSpacing(6)
         self.res=label('视频预览','small')
-        self.legend=label('■ 其他')
+        self.legend=label('■身体','small')
         self.legend.setStyleSheet('color:#52dbed')
-        self.head_legend=label('■ 头部')
+        self.head_legend=label('■头部','small')
         self.head_legend.setStyleSheet('color:#ff8191')
+        self.item_legend=label('■道具','small')
+        self.item_legend.setStyleSheet('color:#ffc857')
         self.saved_until=0
         self.record_btn=button('开始录制',self.toggle_recording)
         self.record_btn.setEnabled(False)
@@ -293,7 +304,7 @@ class Panel(QWidget):
         self.folder_btn.setEnabled(RECORDINGS.is_dir())
         self.record_btn.setObjectName('smallButton')
         self.folder_btn.setObjectName('flat')
-        row(layout,self.res,None,self.legend,self.head_legend,self.record_btn,self.folder_btn)
+        row(layout,self.res,None,self.legend,self.head_legend,self.item_legend,self.record_btn,self.folder_btn)
         self.view=Preview()
         layout.addWidget(self.view,1)
         overview,box=scroll_page()
@@ -340,7 +351,7 @@ class Panel(QWidget):
             link=obj.link if obj else None
             self.capture_card.fill([
                 f'{item[2]} × {item[3]}' if item else '—',
-                ((obj.pixel_format if obj.card else '窗口') or '—') if obj else '—',
+                ((obj.pixel_format if obj.card else '录像' if obj.video else '窗口') or '—') if obj else '—',
                 (obj.processing or '—') if obj else '—',
                 f"{metrics['overwrite']}%" if 'overwrite' in metrics else '—',
                 self.rate.currentText() if self.source.currentData()=='card' else '—'])
@@ -419,11 +430,13 @@ class Panel(QWidget):
         self.cpu_hint=label('预处理  ·  CPU / OpenCV','small',True)
         v.addWidget(self.cpu_hint)
         v.addWidget(label('画面来源','section'))
-        self.source=combo([('窗口捕获','window'),('采集卡直连','card')],self.cfg.get('source'))
+        sources=[('窗口捕获','window'),('采集卡直连','card')]
+        if IS_MAC:sources.append(('本地录像','video'))
+        self.source=combo(sources,self.cfg.get('source'))
         v.addWidget(self.source)
         self.source.currentIndexChanged.connect(self.change_source)
         self.source_title=label('捕获窗口')
-        self.refresh_btn=button('刷新窗口',self.refresh)
+        self.refresh_btn=button('刷新窗口',self.refresh_source)
         row(v,self.source_title,None,self.refresh_btn)
         self.target=combo()
         self.target.currentIndexChanged.connect(self.select_target)
@@ -431,14 +444,23 @@ class Panel(QWidget):
         self.format=combo([('设备默认分辨率','auto'),('1920 × 1080','1920x1080'),
                            ('1280 × 720','1280x720'),('2560 × 1440','2560x1440'),
                            ('3840 × 2160','3840x2160')],self.cfg.get('format'))
-        self.rate=combo([('默认帧率',0)]+[(f'{n} FPS',n) for n in (30,60,120,144)],self.cfg.get('rate'))
+        self.rate=combo([('默认帧率',0)]+[(f'{n} FPS',n) for n in (30,60,120,144,165,180,200,240)],self.cfg.get('rate'))
         self.format.currentIndexChanged.connect(self.configure)
         self.rate.currentIndexChanged.connect(self.configure)
         formats=row(v,self.format,self.rate)
         formats.setStretch(0,3)
         formats.setStretch(1,2)
+        self.capture_format=combo([('采集格式  ·  自动','auto'),('采集格式  ·  MJPEG','MJPG'),
+                                   ('采集格式  ·  NV12','NV12')],self.cfg.get('captureFormat'))
+        if IS_MAC:mac_ui.restore_formats(self)
+        else:self.capture_format.setToolTip('自动模式在请求超过 120 FPS 时优先使用 MJPEG。实际帧率请看「采集帧率」。')
+        self.capture_format.currentIndexChanged.connect(self.configure)
+        v.addWidget(self.capture_format)
         self.tip=label('','small',True)
         v.addWidget(self.tip)
+        if IS_MAC:
+            self.measure=button('三模型离线测速',lambda:mac_ui.measure(self))
+            v.addWidget(self.measure)
         v.addStretch()
 
 
@@ -506,7 +528,7 @@ class Panel(QWidget):
                 ('holdPx','锁定防抖',' px','稳定后忽略小幅偏差，超出范围逐渐恢复力度。小框自动缩小范围。设为 0 恢复原跟随方式。'),
                 ('feedbackMs','反馈延迟',' ms','串口输出到画面反映位移的估计时间。'),
                 ('leadMs','预测时间',' ms','设为 0 可关闭横向提前量。'),
-                ('maxLead','预测上限',' px','提前量还受当前头框宽度限制。'),
+                ('maxLead','预测上限',' px','提前量还受当前目标框宽度限制。'),
                 ('noiseQ','过程噪声 Q','','数值较低时更平滑，方向变化时响应较慢。')]:
             if key=='scaleX':group.addWidget(label('定位  ·  换算单位为计数 / 像素','section'))
             if key=='leadMs':group.addWidget(label('横向预测','section'))
@@ -541,11 +563,11 @@ class Panel(QWidget):
                               ('位移参照  ·  上一帧目标','previous')],self.cfg.get('cardReference','centre'))
         self.reference.currentIndexChanged.connect(self.mode_changed)
         v.addWidget(self.reference)
-        self.udp=QCheckBox('发送头框坐标 · UDP 47831')
+        self.udp=QCheckBox('发送瞄准点坐标 · UDP 47831')
         self.udp.setChecked(self.cfg.get('udp',True) is True)
         self.udp.toggled.connect(self.configure)
         v.addWidget(self.udp)
-        self.marks=QCheckBox('回放时标记全部头框')
+        self.marks=QCheckBox('按住热键标记可见瞄准点')
         self.marks.setChecked(rt.state['track']['enabled'])
         self.marks.toggled.connect(self.configure)
         v.addWidget(self.marks)
@@ -585,8 +607,13 @@ class Panel(QWidget):
         v.addStretch()
         self.mode.currentIndexChanged.connect(self.mode_changed)
 
+    def trigger_supported(self):
+        choice=rt.state.get('selection')
+        return bool(choice and rt.state['game']=='valorant' and rt.state['hasTargets']
+                    and any(r.aim and r.category==catalog.HEAD for r in choice.rules))
+
     def trigger_active(self):
-        return (self.trigger.isChecked() and rt.state['game']=='valorant' and rt.state['hasTargets']
+        return (self.trigger.isChecked() and self.trigger_supported()
                 and self.mode.currentData()!='off' and self.source.currentData()=='card'
                 and self.reference.currentData()=='centre')
 
@@ -602,10 +629,10 @@ class Panel(QWidget):
             except (ImportError,OSError):devices={}
             self.port.addItem('选择串口' if devices else '未发现串口')
             for port,name in devices.items():self.port.addItem(f'{port} · {name}',port)
-            self.port.setCurrentIndex(max(0,self.port.findData(self.cfg.get('port'))))
+            self.port.setCurrentIndex(max(0,self.port.findData(self.cfg.get(PORT))))
 
     def select_port(self):
-        self.cfg['port']=self.port.currentData()
+        self.cfg[PORT]=self.port.currentData()
         self.configure()
 
     def open_updates(self):
@@ -645,16 +672,38 @@ class Panel(QWidget):
         self.configure()
         self.update_controls()
 
+    def refresh_source(self):
+        if IS_MAC:
+            if self.source.currentData()=='video':mac_ui.select_video(self)
+            elif not mac_ui.permission(self):return
+        self.refresh()
+        self.configure()
+        self.update_controls()
+
     def refresh(self):
         card=self.source.currentData()=='card'
+        self.view.video=self.source.currentData()=='video'
         self.view.card=card
         self.view.update()
         self.source_title.setText('视频设备' if card else '捕获窗口')
         self.refresh_btn.setText('刷新采集卡' if card else '刷新窗口')
         self.format.setVisible(card)
         self.rate.setVisible(card)
-        self.tip.setText('开始识别后打开设备。接入采集卡后可刷新列表。' if card else
+        self.capture_format.setVisible(card)
+        self.tip.setText('自动格式在超过 120 FPS 时优先使用 MJPEG。实际速度请看「采集帧率」。' if card else
                          '切回主屏上的目标窗口可查看悬浮框。窗口变化后可刷新列表。')
+        if IS_MAC and card:
+            self.tip.setText('悬停设备查看可用档位。首次使用请刷新并允许相机访问。')
+        if self.view.video:
+            self.source_title.setText('本地录像')
+            self.refresh_btn.setText('选择录像…')
+            self.tip.setText('循环播放，仅做本地识别和预览录制。回放期间关闭串口和 UDP 输出。')
+            with QSignalBlocker(self.target):
+                self.target.clear()
+                path=self.cfg.get('video')
+                if isinstance(path,str) and path and Path(path).is_file():self.target.addItem(Path(path).name,path)
+            self.target.setToolTip(self.target.currentData() or '')
+            return
         with QSignalBlocker(self.target):
             old=self.target.currentData()
             self.target.clear()
@@ -663,13 +712,16 @@ class Panel(QWidget):
                 if card:
                     for key,(idx,name) in realtime.devices().items():
                         self.target.addItem(f'{name}  ·  {idx}',key)
-                    index=self.target.findData(self.cfg.get('device'))
+                    index=self.target.findData(self.cfg.get(DEVICE))
+                    if IS_MAC and index<1 and not self.cfg.get(DEVICE):
+                        matches=[i for i in range(1,self.target.count()) if self.target.itemText(i).rsplit('  ·  ',1)[0]==self.cfg.get('cardName')]
+                        if len(matches)==1:index=matches[0]
                     if self.target.count()==1:self.tip.setText('没有发现视频设备，请检查连接后刷新。')
                 else:
                     windows=realtime.windows()
-                    title=self.cfg.get('window')
+                    title=self.cfg.get(WINDOW)
                     for hwnd,name in windows.items():
-                        if int(hwnd)!=int(self.winId()):self.target.addItem(name,hwnd)
+                        if IS_MAC or int(hwnd)!=int(self.winId()):self.target.addItem(name,hwnd)
                     index=self.target.findData(old) if old and windows.get(old)==title else -1
                     if index<1 and title and list(windows.values()).count(title)==1:
                         index=self.target.findText(title)
@@ -677,11 +729,15 @@ class Panel(QWidget):
             except Exception as exc:
                 self.tip.setText(f'刷新失败 · {exc}')
         self.target.setToolTip(self.target.currentText())
+        if IS_MAC and self.source.currentData()=='card':mac_ui.camera_options(self)
 
     def select_target(self):
-        if self.source.currentData()=='card':self.cfg['device']=self.target.currentData()
-        else:self.cfg['window']=self.target.currentText() if self.target.currentData() else ''
+        if self.source.currentData()=='card':
+            self.cfg[DEVICE]=self.target.currentData()
+            if IS_MAC:self.cfg.pop('cardName',None)
+        else:self.cfg[WINDOW]=self.target.currentText() if self.target.currentData() else ''
         self.target.setToolTip(self.target.currentText())
+        if IS_MAC and self.source.currentData()=='card':mac_ui.camera_options(self)
         self.configure()
 
     def manage_profiles(self):
@@ -790,6 +846,7 @@ class Panel(QWidget):
                         holdTrigger=self.trigger.isChecked(),
                         udp=self.udp.isChecked(),marks=self.marks.isChecked(),key=rt.state['track']['key'],
                         format=self.format.currentData(),rate=self.rate.currentData(),baud=self.baud.currentData(),
+                        captureFormat=self.capture_format.currentData(),
                         width=self.normalGeometry().width(),height=self.normalGeometry().height())
         data=json.dumps(self.cfg,ensure_ascii=False,indent=2).encode('utf8')
         file=QSaveFile(str(FILE))
@@ -818,7 +875,7 @@ class Panel(QWidget):
                 self.finish_binding()
             if e.type()==QEvent.KeyPress:
                 if e.isAutoRepeat():return True
-                code=e.nativeVirtualKey()
+                code=virtual_key(e.nativeVirtualKey()) if IS_MAC else e.nativeVirtualKey()
                 if e.key()==Qt.Key_Escape:self.finish_binding()
                 elif code and code<255 and code!=123:
                     name=QKeySequence(e.key()).toString() or f'VK {code}'
@@ -837,10 +894,11 @@ class Panel(QWidget):
         self.test_port.setEnabled(not live)
         self.test_port.setToolTip('请先停止识别再测试串口' if live else '独立检查 MAKCU 连接与鼠标位移')
         heads=s['hasHeads']
-        output=s['hasTargets']
+        video=self.source.currentData()=='video'
+        output=s['hasTargets'] and not video
         self.output_fields.setEnabled(output)
         self.output_hint.setVisible(not output)
-        self.output_hint.setText('仅显示检测框。请在「视频源 → 类别与瞄准」中选择头部和瞄准类别。')
+        self.output_hint.setText('本地录像回放不发送串口或 UDP 数据。' if video else '仅显示检测框。请在「视频源 → 类别与瞄准」中勾选需要瞄准的类别。')
         self.conf_caption.setText('非头部置信度')
         card=self.source.currentData()=='card'
         mode=self.mode.currentData() if output else 'off'
@@ -853,8 +911,9 @@ class Panel(QWidget):
                                  (not remote and s['track']['key']['code']==1))
         needs_port=serial or remote
         idle=not (s['busy'] or s['pending'])
+        if IS_MAC:self.measure.setEnabled(idle and not live and not self.view.recorder)
         self.updates.setEnabled(idle and not live)
-        self.updates.setToolTip('同步 GitHub、安装依赖和驱动' if idle else '请先停止识别或等待任务完成')
+        self.updates.setToolTip(('同步 GitHub、修复依赖和管理权限' if IS_MAC else '同步 GitHub、安装依赖和驱动') if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
         self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
@@ -865,7 +924,7 @@ class Panel(QWidget):
         desc=choice.spec.description if choice else '请添加 ONNX 文件后刷新目录'
         self.classes_text.setToolTip(desc)
         self.model.setToolTip(desc)
-        fixed_cpu=s['ready'] and not s.get('cuda_available',False)
+        fixed_cpu=IS_MAC or (s['ready'] and not s.get('cuda_available',False))
         self.preprocess.setVisible(not fixed_cpu)
         self.cpu_hint.setVisible(fixed_cpu)
         self.cpu_hint.setText(s.get('gpu_warning') or '预处理  ·  CPU / OpenCV')
@@ -873,7 +932,7 @@ class Panel(QWidget):
         self.preprocess.setToolTip(s.get('gpu_warning') or (
             '自动模式对窗口和采集卡的 640×640 中心区域优先使用 CUDA 缩放。\n各模式均保留 GPU 推理。'
             if s.get('cuda_available') else '当前使用 OpenCV 预处理。CUDA 预处理需要 TensorRT 和 NVRTC。'))
-        for w in (self.source,self.target,self.format,self.rate,self.refresh_btn):w.setEnabled(not live)
+        for w in (self.source,self.target,self.format,self.rate,self.capture_format,self.refresh_btn):w.setEnabled(not live)
         for w in (self.port,self.scan,self.baud,self.port_title):
             w.setVisible(needs_port)
             w.setEnabled(not live)
@@ -898,7 +957,7 @@ class Panel(QWidget):
         self.marks.setVisible(output and mode=='off')
         self.marks.setEnabled(not live)
         self.automatic.setVisible(output and mode!='off')
-        self.trigger.setVisible(output and mode!='off' and s['game']=='valorant')
+        self.trigger.setVisible(mode!='off' and self.trigger_supported())
         self.trigger.setEnabled(following and not live)
         self.radius_row.setVisible(output and mode!='off')
         self.automatic.setEnabled(not live)
@@ -912,7 +971,10 @@ class Panel(QWidget):
         self.udp.setEnabled(not live and output and mode=='off')
         for k in ('headConf','headSize'):self.controls[k].setEnabled(heads)
         for k in ('dx','dy'):self.controls[k].setEnabled(not card)
-        self.head_legend.setVisible(heads)
+        shown={r.category for r in choice.rules if r.visible} if choice else set()
+        self.legend.setVisible(catalog.BODY in shown)
+        self.head_legend.setVisible(catalog.HEAD in shown)
+        self.item_legend.setVisible(catalog.ITEM in shown)
         help_text=('' if not output else
             ('无需按键，'+('将发送真实鼠标位移。' if serial else '只显示黄色指针。')+
              'F12 停止。') if auto else
@@ -921,7 +983,7 @@ class Panel(QWidget):
             '按住副机热键时按中心偏移连续输出相对位移，偏移持续不变会暂停。' if serial and card and self.reference.currentData()=='centre' else
             '设备会输出实际相对位移。每次按住热键前，先让主机指针位于画面中心。' if serial else
             '按住热键显示黄色指针，松开隐藏。模拟模式不会移动系统鼠标。' if mode=='preview' else
-            '头框坐标只发往本机 127.0.0.1。')
+            '瞄准点坐标只发往本机 127.0.0.1。')
         if trigger:
             help_text=('请将扳机键改为左键以外的按键。' if invalid_key else
                 ('自动跟随，按住才触发。' if auto else '按住时跟随并触发。')+
@@ -997,12 +1059,15 @@ class Panel(QWidget):
             rt.stop_live()
             return
         if not self.target.currentData():return
+        if IS_MAC and not mac_ui.permission(self):return
         card=None
         handle=None
         if self.source.currentData()=='card':
             fmt=self.format.currentData()
             w,h=(0,0) if fmt=='auto' else map(int,fmt.split('x'))
-            card=(self.target.currentData(),w,h,self.rate.currentData())
+            card=(self.target.currentData(),w,h,self.rate.currentData(),self.capture_format.currentData())
+        elif self.view.video:
+            handle=self.target.currentData()
         else:
             hwnd=self.target.currentData()
             if realtime.windows().get(hwnd)!=self.target.currentText():
@@ -1074,7 +1139,7 @@ class Panel(QWidget):
                 shot=obj.link.shot
                 action='单击指令' if obj.link.device else '模拟触发'
                 self.summary.setText(f'{key} · {shot.status} · {action} {shot.count} 次\n'+obj.link.status.splitlines()[0])
-            source=f'采集卡 {obj.pixel_format}' if obj.card else s['layer']
+            source=f'采集卡 {obj.pixel_format}' if obj.card else '本地录像' if obj.video else s['layer']
             if obj.card and obj.card[3] and metrics.get('capture',0)<obj.card[3]*.9 and metrics.get('capture'):
                 source+=f' · 低于请求的 {obj.card[3]} FPS'
             out=f"   ·   绘制 {s['draw']} ms" if s['draw'] is not None and (not obj.card or self.pages.currentIndex()==0) else ''
@@ -1083,7 +1148,7 @@ class Panel(QWidget):
             self.footer.setText(f"{obj.processing}   ·   {source}{out}   ·   {delay}帧覆盖 {metrics.get('overwrite',0)}%   ·   F12 停止识别")
         else:
             self.res.setToolTip('固定取原图中心，窗口空间不足时等比显示')
-            self.summary.setText('仅画面识别  ·  在「类别与瞄准」中选择头部目标' if not s['hasTargets'] else
+            self.summary.setText('本地录像 · 仅预览' if self.view.video else '仅画面识别  ·  在「类别与瞄准」中勾选目标' if not s['hasTargets'] else
                                  f'按住 {key} · 每个目标单击一次' if self.trigger_active() else
                                  '自动吸附  ·  无需按键  ·  F12 停止' if mode!='off' and self.automatic.isChecked() else
                                  f'黄色指针模拟  ·  按住 {key} 显示' if mode=='preview' else
@@ -1091,12 +1156,12 @@ class Panel(QWidget):
                                  else 'UDP  ·  127.0.0.1:47831' if self.udp.isChecked() else '仅显示检测结果')
             accel='CUDA Graph 已启用    ·    ' if s.get('graph') else ''
             self.footer.setText('5 秒后截取主屏，请切回目标窗口' if s['pending'] else
-                                accel+'F12  截图或停止识别     ·     Ctrl + V  粘贴图片     ·     关闭面板退出程序')
+                                accel+f'F12  截图或停止识别     ·     {self.paste_key}  粘贴图片     ·     关闭面板退出程序')
 
     def tick(self):
         rt.tick()
-        key=ctypes.windll.user32.GetAsyncKeyState
-        pressed=bool(key(123)&0x8000 or (key(17)&key(18)&key(119)&0x8000))
+        key=realtime.key_down
+        pressed=key(123) or (key(17) and key(18) and key(119))
         if pressed and not self.last_key and not self.binding:rt.trigger('快捷键')
         self.last_key=pressed
 
@@ -1173,6 +1238,11 @@ def main():
     app=QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setApplicationName('FrameLive')
+    if IS_MAC:
+        import mac_media
+        mac_ui.migrate(FILE.parent)
+        mac_ui.install_presets(FILE.parent)
+        mac_media.install(app)
     app.panel=Panel()
     rt.initialize(app)
     app.aboutToQuit.connect(rt.shutdown)

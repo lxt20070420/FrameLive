@@ -22,7 +22,7 @@ ROOT = (Path(sys.executable).resolve().parents[3] if sys.platform=='darwin' and 
 MODELS = ROOT / 'models'
 GAMES = {'valorant':'无畏契约', 'wa_raw':'无畏契约 · YOLO26s 416 单模型',
          'finals':'THE FINALS', 'delta':'三角洲行动 · PC'}
-BODY, HEAD, HEAD_VIEW = 'Body', 'Head', 'HeadView'
+BODY, HEAD, HEAD_VIEW, ITEM = 'Body', 'Head', 'HeadView', 'Item'
 CENTER_SIZE = 640
 
 
@@ -31,16 +31,33 @@ class CudaContextError(RuntimeError):
 
 class ClassLabel(str):
     # Keep the six-field Box protocol while carrying each original class ID.
-    def __new__(cls,role,index,name,priority=None):
+    def __new__(cls,role,index,name,priority=None,visible=True,offset=(0,0)):
         value=str.__new__(cls,role)
         value.caption=f'{index} {name}'
         value.priority=priority
+        value.visible=visible
+        value.offset=offset
         return value
 
 def is_head(kind):
     return kind in (HEAD,HEAD_VIEW)
 
-COLORS = {BODY: '#22d3ee', HEAD: '#ff304f', HEAD_VIEW:'#ff304f'}
+def visible_boxes(boxes):
+    return [box for box in boxes if getattr(box.kind,'visible',True)]
+
+
+def target_point(box,size):
+    """Full-source pixels. Window placement is applied separately."""
+    l,t,r,b,_,kind=box
+    if kind!=HEAD and getattr(kind,'priority',None) is None:
+        return None
+    dx,dy=getattr(kind,'offset',(0,0))
+    x,y=(l+r)/2+dx,(t+b)/2+dy
+    if 0<=x<size[0] and 0<=y<size[1]:
+        return x,y
+
+
+COLORS = {BODY: '#22d3ee', HEAD: '#ff304f', HEAD_VIEW:'#ff304f', ITEM:'#ffc857'}
 WA_CLASSES = ('st','qiu','dj','fyb','sg1','sg2','sg3','sg4')
 RED_NAMES = ('头','身','靶场头','靶场身','道具','闪光','负样本')
 RED_SIZES = (256, 320, 640)
@@ -96,7 +113,8 @@ def counts(boxes):
         kinds = [box.kind for box in boxes]
         return ' · '.join(f'{name} {kinds.count(name)}' for name in WA_CLASSES if name in kinds)
     heads = sum(is_head(box.kind) for box in boxes)
-    return f'其他 {len(boxes)-heads} · 头部 {heads}'
+    items = sum(box.kind==ITEM for box in boxes)
+    return f'身体 {len(boxes)-heads-items} · 头部 {heads} · 道具 {items}'
 
 
 def _apple_session(path, size, packed=False):

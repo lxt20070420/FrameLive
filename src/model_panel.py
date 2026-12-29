@@ -1,9 +1,19 @@
 """Shared model list and per-file class editor."""
+from dataclasses import replace
 from PySide6.QtCore import QSignalBlocker,Qt,QModelIndex,Signal
 from PySide6.QtWidgets import (QDialog,QLabel,QVBoxLayout,QHBoxLayout,
     QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QWidget,
-    QListWidget,QListWidgetItem)
+    QListWidget,QListWidgetItem,QSpinBox)
+from panel_widgets import Combo
+from detector import BODY,HEAD,ITEM,CENTER_SIZE,COLORS
 from model_catalog import Selection
+
+CATEGORIES={BODY:'身体',HEAD:'头部',ITEM:'道具'}
+
+
+class OffsetBox(QSpinBox):
+    def wheelEvent(self,event):
+        event.ignore()
 
 
 def populate(box,files,errors,selected):
@@ -30,10 +40,9 @@ def crop_hint(spec):
 
 def summary(choice,visual=False):
     if not choice:return '请选择可用模型'
-    roles=choice.roles
     targets=' → '.join(f'#{i}' for i in choice.priority)
-    shown=sum(r>0 for r in roles)
-    result=f'显示 {shown}/{len(roles)} 类  ·  头部 {sum(r>=2 for r in roles)} 类'
+    shown=sum(r.visible for r in choice.rules)
+    result=f'显示 {shown}/{len(choice.rules)} 类'
     if not visual:result+='  ·  '+('优先级 '+targets if targets else '瞄准关闭')
     return result
 
@@ -127,12 +136,17 @@ class Classes(QDialog):
         self.spec=choice.spec
         self.visual=visual
         self.setWindowTitle('模型类别' if visual else '类别与瞄准')
-        self.setMinimumWidth(520 if visual else 720)
-        self.resize(520 if visual else 820,max(420,min(610,265+len(choice.roles)*36)))
+        self.setMinimumWidth(480 if visual else 780)
+        self.resize(540 if visual else 980,max(445,min(680,270+len(choice.rules)*40)))
         self.setStyleSheet("""
         QTableWidget { border:1px solid #34465d; border-radius:7px; background:#101923;
                        color:#e3edf7; alternate-background-color:#172330; }
         QHeaderView::section { color:#a9bdcf; background:#223144; padding:7px; border:0; }
+        QComboBox, QSpinBox { color:#edf4ff; background:#19283b; border:1px solid #34465d;
+                              padding:3px 5px; border-radius:5px; font-size:13px; }
+        QComboBox:focus, QSpinBox:focus { border-color:#68dfbc; }
+        QComboBox::drop-down { border:0; width:22px; }
+        QComboBox::down-arrow { image:none; }
         QPushButton#role { padding:0; background:#111b29; border:1px solid #788ea5; border-radius:5px;
                             font-size:15px; font-weight:bold; color:#0a2223; }
         QPushButton#role:disabled { background:#1d2937; border-color:#36475b; }
@@ -148,48 +162,56 @@ class Classes(QDialog):
         title.setStyleSheet('font-size:16px; font-weight:bold')
         outer.addWidget(title)
         outer.addWidget(QLabel(crop_hint(self.spec)))
-        help_text=('标为头部的类别显示红框，其他类别显示蓝框。' if visual else
-                   '先勾选「头部」，再选择「瞄准」。只勾选头部时显示红框，不输出该类坐标。')
+        help_text=('身体为蓝框，头部为红框，道具为黄框。' if visual else
+                   '显示与瞄准独立。X、Y 以检测框中心为原点，正值向右、向下，负值向左、向上。单位为原画面像素。')
         help_label=QLabel(help_text)
         help_label.setWordWrap(True)
         outer.addWidget(help_label)
-        headers=['编号','模型原始类别','显示','头部']+([] if visual else ['瞄准'])
-        t=self.table=QTableWidget(len(choice.roles),len(headers))
+        headers=['编号','模型原始类别','显示','分类']+([] if visual else ['瞄准','X (px)','Y (px)'])
+        t=self.table=QTableWidget(len(choice.rules),len(headers))
         t.setHorizontalHeaderLabels(headers)
         t.setSelectionMode(QAbstractItemView.NoSelection)
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setShowGrid(False)
         t.setAlternatingRowColors(True)
         t.verticalHeader().hide()
-        t.verticalHeader().setDefaultSectionSize(36)
+        t.verticalHeader().setDefaultSectionSize(40)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Fixed)
         t.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
-        for i in range(len(headers)):
-            if i!=1:t.setColumnWidth(i,68)
+        t.horizontalHeader().setMinimumSectionSize(46)
+        for i,width in enumerate((54,0,60,98,60,108,108)[:len(headers)]):
+            if width:t.setColumnWidth(i,width)
         self.rows=[]
-        for i,(name,role) in enumerate(zip(self.spec.names,choice.roles,strict=True)):
+        for i,(name,rule) in enumerate(zip(self.spec.names,choice.rules,strict=True)):
             number=QTableWidgetItem(str(i))
             number.setTextAlignment(Qt.AlignCenter)
             t.setItem(i,0,number)
             item=QTableWidgetItem(name)
             item.setToolTip(name)
             t.setItem(i,1,item)
-            row=[]
-            for j in range(2,len(headers)):
+            shown=self.check(rule.visible)
+            category=Combo()
+            for key,title in CATEGORIES.items():category.addItem(title,key)
+            category.setCurrentIndex(category.findData(rule.category))
+            row=[shown,category]
+            if not visual:
+                row.append(self.check(rule.aim))
+                for value in (rule.dx,rule.dy):
+                    field=OffsetBox()
+                    field.setRange(-CENTER_SIZE,CENTER_SIZE)
+                    field.setValue(value)
+                    field.setAlignment(Qt.AlignCenter)
+                    field.setKeyboardTracking(False)
+                    row.append(field)
+            for j,widget in enumerate(row,2):
+                widget.setAccessibleName(f'{i} {name} {headers[j]}')
+                widget.setToolTip(f'{headers[j]}  ·  #{i} {name}')
                 cell=QWidget()
                 layout=QHBoxLayout(cell)
-                layout.setContentsMargins(0,0,0,0)
-                cb=QPushButton(objectName='role')
-                cb.setCheckable(True)
-                cb.setFixedSize(23,23)
-                cb.setCursor(Qt.PointingHandCursor)
-                cb.setAutoDefault(False)
-                cb.setToolTip(f'{headers[j]}  ·  #{i} {name}')
-                cb.setAccessibleName(f'{i} {name} {headers[j]}')
-                cb.setChecked(role>=j-1)
-                layout.addWidget(cb,0,Qt.AlignCenter)
+                layout.setContentsMargins(3,3,3,3)
+                layout.addWidget(widget)
+                if j in (2,4):layout.setAlignment(widget,Qt.AlignCenter)
                 t.setCellWidget(i,j,cell)
-                row.append(cb)
             self.rows.append(row)
         content=QHBoxLayout()
         content.setSpacing(14)
@@ -201,10 +223,10 @@ class Classes(QDialog):
             side.setSpacing(6)
             content.addLayout(side)
             self.priority=PriorityList('瞄准优先级')
-            self.priority.setFixedWidth(220)
+            self.priority.setFixedWidth(192)
             side.addWidget(self.priority,1)
             self.order_hint=QLabel()
-            self.order_hint.setFixedWidth(220)
+            self.order_hint.setFixedWidth(192)
             self.order_hint.setWordWrap(True)
             self.order_hint.setStyleSheet('color:#a9bdd3;font-size:13px;')
             side.addWidget(self.order_hint)
@@ -219,6 +241,9 @@ class Classes(QDialog):
             clear=QPushButton('关闭全部瞄准')
             clear.clicked.connect(self.clear_targets)
             footer.addWidget(clear)
+            reset=QPushButton('偏移全部归零')
+            reset.clicked.connect(self.reset_offsets)
+            footer.addWidget(reset)
         footer.addStretch()
         cancel=QPushButton('取消')
         cancel.clicked.connect(self.reject)
@@ -227,44 +252,73 @@ class Classes(QDialog):
         self.apply.setStyleSheet('background:#63dfbd; color:#0b1c23; font-weight:bold; padding:9px 16px;')
         self.apply.clicked.connect(self.accept)
         footer.addWidget(self.apply)
+        # Enter in an offset field commits that value only.
+        for i in range(footer.count()):
+            button=footer.itemAt(i).widget()
+            if button is not None:button.setAutoDefault(False)
         self.result_choice=choice
         for i,row in enumerate(self.rows):
-            for cb in row:cb.toggled.connect(lambda _,r=i:self.changed(r))
-            self.update_row(i)
+            row[0].toggled.connect(self.refresh_order)
+            row[1].currentIndexChanged.connect(lambda _,r=i:self.set_color(r))
+            row[1].currentIndexChanged.connect(self.update_choice)
+            self.set_color(i)
+            if not visual:
+                row[2].toggled.connect(self.refresh_order)
+                for field in row[3:]:field.valueChanged.connect(self.update_choice)
         self.refresh_order()
+
+    @staticmethod
+    def check(checked):
+        button=QPushButton(objectName='role')
+        button.setCheckable(True)
+        button.setFixedSize(23,23)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setAutoDefault(False)
+        button.toggled.connect(lambda on:button.setText('✓' if on else ''))
+        button.setChecked(checked)
+        return button
+
+    def set_color(self,i):
+        category=self.rows[i][1]
+        category.setStyleSheet(f'QComboBox {{color:{COLORS[category.currentData()]}}}')
 
     def clear_targets(self):
-        for i,row in enumerate(self.rows):
-            with QSignalBlocker(row[2]):row[2].setChecked(False)
-            self.update_row(i)
+        for row in self.rows:
+            with QSignalBlocker(row[2]):
+                row[2].setChecked(False)
+                row[2].setText('')
         self.refresh_order()
 
-    def update_row(self,i):
-        row=self.rows[i]
-        for j,cb in enumerate(row[1:],1):
-            allowed=row[j-1].isChecked()
-            if not allowed:
-                with QSignalBlocker(cb):cb.setChecked(False)
-            cb.setEnabled(allowed)
-        for cb in row:cb.setText('✓' if cb.isChecked() else '')
+    def reset_offsets(self):
+        for row in self.rows:
+            for field in row[3:]:
+                with QSignalBlocker(field):field.setValue(0)
+        self.update_choice()
 
-    def changed(self,i):
-        self.update_row(i)
-        self.refresh_order()
+    def read_rules(self):
+        for rule,row in zip(self.result_choice.rules,self.rows,strict=True):
+            rule=replace(rule,visible=row[0].isChecked(),category=row[1].currentData())
+            if not self.visual:
+                rule=replace(rule,aim=row[2].isChecked(),dx=row[3].value(),dy=row[4].value())
+            yield rule
 
     def refresh_order(self):
-        roles=tuple(sum(cb.isChecked() for cb in r) for r in self.rows)
-        self.result_choice=Selection(self.spec,roles,self.result_choice.priority)
+        self.result_choice=Selection(self.spec,tuple(self.read_rules()),self.result_choice.priority)
         if self.priority is not None:
             order=self.result_choice.priority
             self.priority.set_entries((k,f'#{k}  {self.spec.names[k]}') for k in order)
             self.order_hint.setText('拖动排序，越靠上越优先。只比较范围内的目标。' if len(order)>1 else
                                     '再勾选一个瞄准类别即可排序。' if order else '勾选「瞄准」后，类别会出现在这里。')
-        self.update_choice()
+        self.update_status()
 
     def update_choice(self):
+        order=self.priority.order() if self.priority is not None else self.result_choice.priority
+        self.result_choice=Selection(self.spec,tuple(self.read_rules()),order)
+        self.update_status()
+
+    def update_status(self):
         choice=self.result_choice
-        if self.priority is not None and self.priority.order()!=choice.priority:
-            self.result_choice=Selection(self.spec,choice.roles,self.priority.order())
-        self.apply.setEnabled(any(choice.roles))
-        self.status.setText(summary(self.result_choice,self.visual) if any(choice.roles) else '请至少保留一个显示类别。')
+        hidden=sum(r.aim and not r.visible for r in choice.rules)
+        info=summary(choice,self.visual)
+        if hidden and not self.visual:info+=f'  ·  {hidden} 类已隐藏，仍参与瞄准'
+        self.status.setText(info)

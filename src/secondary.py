@@ -3,6 +3,7 @@ import json
 import math
 import re
 import socket
+import sys
 import time
 import tracking
 
@@ -12,11 +13,16 @@ CTRL_KEYS = {'lctrl':224, 'rctrl':228}
 HOST_KEYS = {**BUTTONS, 'lctrl':'左 Ctrl', 'rctrl':'右 Ctrl'}
 
 
+def valid_port(port):
+    pattern=r'/dev/(?:cu|tty)\.[^/\s]+' if sys.platform=='darwin' else r'COM[1-9]\d*'
+    return bool(re.fullmatch(pattern,port or ''))
+
+
 def ports():
     from serial.tools.list_ports import comports
     devices = {}
     for p in comports():
-        if not re.fullmatch(r'COM[1-9]\d*', p.device):
+        if not valid_port(p.device):
             continue
         name = (p.description or '').removesuffix(f' ({p.device})')
         if (p.hwid or '').upper().startswith('ROOT\\MAKCU_VCOM\\'):
@@ -361,7 +367,7 @@ class Link:
             host_button = None
         if mode not in ('preview', 'serial'):
             raise ValueError('未知副机模式')
-        if (mode == 'serial' or host_button) and (not re.fullmatch(r'COM[1-9]\d*', port or '') or baud not in (115200, 4000000)):
+        if (mode == 'serial' or host_button) and (not valid_port(port) or baud not in (115200, 4000000)):
             raise ValueError('串口设置无效')
         if host_button is not None and host_button not in HOST_KEYS:
             raise ValueError('未知主机按键')
@@ -380,7 +386,7 @@ class Link:
 
     def open(self, publisher):
         if publisher is None or publisher.address[0] != '127.0.0.1' or not publisher.game:
-            raise RuntimeError('副机需要选定头部类别和本机 UDP')
+            raise RuntimeError('副机需要选定瞄准类别和本机 UDP')
         publisher.sock.bind(('127.0.0.1', 0))
         self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -482,7 +488,7 @@ class Link:
         if not candidates:
             if self.motion.last_frame is not None or self.confirm is not None:
                 self.clear_target()
-            return self.hide('头框在圈外 · 已停止位移' if points else '等待有效的头框坐标')
+            return self.hide('瞄准点在圈外 · 已停止位移' if points else '等待有效的瞄准点坐标')
         rank=min(ranks[p] for p in candidates) if ranks is not None else 0
         points=[p for p in candidates if ranks[p]==rank] if ranks is not None else candidates
         if self.active_rank is not None and rank!=self.active_rank:
@@ -505,7 +511,7 @@ class Link:
             if (self.confirm is None or not 0 < stamp-self.confirm[0] <= .12
                     or math.dist(nearest,self.confirm[1]) > 32):
                 self.confirm = (stamp,nearest)
-                return self.hide('确认圈内头框 · 等待下一帧')
+                return self.hide('确认圈内目标 · 等待下一帧')
             self.confirm = None
         step = self.motion.update(points, size, stamp, widths, pan)
         if self.motion.point is None:

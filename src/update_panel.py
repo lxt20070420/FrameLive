@@ -18,6 +18,12 @@ def inspect_environment(report):
     for name in ('git','gh'):
         report(ops.run(name,'--version').splitlines()[0] if shutil.which(name,path=ops.tools_env()['PATH'])
                else f'{name} 未安装')
+    if ops.IS_MAC:
+        import onnxruntime
+        import secondary
+        report('推理后端 · '+', '.join(onnxruntime.get_available_providers()))
+        report('串口 · '+(', '.join(secondary.ports()) or '无'))
+        return ops.run('sw_vers')
     report(ops.run('powershell.exe','-NoProfile','-NonInteractive','-Command',
            '[Console]::OutputEncoding=[Text.Encoding]::UTF8; '
            'Get-CimInstance Win32_PnPEntity -Filter "PNPClass=\'Camera\' OR PNPClass=\'Display\' OR '
@@ -108,15 +114,24 @@ class Updates(QDialog):
             line.addWidget(widget)
         hint('自动上传仅提交已跟踪的源码、模型和项目说明等改动，并推送本地待发提交。新增或删除文件请手动上传。设备设置、个人配置和虚拟环境留在本机。')
         title('运行环境')
-        buttons(('检测环境',lambda:self.run_job(inspect_environment)),
-                ('安装基础依赖',lambda:self.reopen('repair')),
-                ('安装 TensorRT',lambda:self.reopen('trt')),
-                ('安装 Git 工具',self.git_tools))
-        hint('启动时自动检查依赖清单。手动安装会关闭并重启面板。TensorRT 仅适用于兼容的 NVIDIA 显卡。')
-        title('设备驱动')
-        buttons(('Windows 驱动更新',lambda:QDesktopServices.openUrl(QUrl('ms-settings:windowsupdate-optionalupdates'))),
-                ('安装本地 INF 驱动',self.choose_driver))
-        hint('连接设备后通过 Windows 更新查找驱动。也可选择厂商提供的已签名 INF，按 Windows 提示授权。')
+        if ops.IS_MAC:
+            buttons(('检测环境',lambda:self.run_job(inspect_environment)),
+                    ('修复依赖',lambda:self.reopen('repair')),('安装 Git 工具',self.git_tools))
+            title('系统权限')
+            def privacy(key):
+                return lambda:QDesktopServices.openUrl(QUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_'+key))
+            buttons(('相机',privacy('Camera')),('屏幕录制',privacy('ScreenCapture')),('输入监控',privacy('ListenEvent')))
+            hint('窗口采集需要屏幕录制权限，采集卡需要相机权限。全局按键不可用时检查输入监控。更新源码后请用 MacBook启动.command 重新构建。')
+        else:
+            buttons(('检测环境',lambda:self.run_job(inspect_environment)),
+                    ('安装基础依赖',lambda:self.reopen('repair')),
+                    ('安装 TensorRT',lambda:self.reopen('trt')),
+                    ('安装 Git 工具',self.git_tools))
+            hint('启动时自动检查依赖清单。手动安装会关闭并重启面板。TensorRT 仅适用于兼容的 NVIDIA 显卡。')
+            title('设备驱动')
+            buttons(('Windows 驱动更新',lambda:QDesktopServices.openUrl(QUrl('ms-settings:windowsupdate-optionalupdates'))),
+                    ('安装本地 INF 驱动',self.choose_driver))
+            hint('连接设备后通过 Windows 更新查找驱动。也可选择厂商提供的已签名 INF，按 Windows 提示授权。')
         self.output=QPlainTextEdit()
         self.output.setReadOnly(True)
         self.output.setStyleSheet('background:#0d151f;color:#b4dccc;border:1px solid #304357;border-radius:6px;padding:7px;')
@@ -128,7 +143,7 @@ class Updates(QDialog):
 
     @staticmethod
     def has_remote():
-        try:return bool(ops.git('branch','--remotes','--list','origin/main'))
+        try:return bool(ops.git('branch','--remotes','--list',f'origin/{ops.BRANCH}'))
         except Exception:return False
 
     def save(self):
@@ -181,12 +196,23 @@ class Updates(QDialog):
         if not gh:
             self.output.appendPlainText('请先安装 Git 工具。')
             return
+        if ops.IS_MAC:
+            import shlex
+            import json
+            command=shlex.join([gh,'auth','login','--hostname','github.com','--git-protocol','https','--web'])
+            subprocess.Popen(['/usr/bin/osascript','-e','tell application "Terminal" to do script '+json.dumps(command)])
+            self.output.appendPlainText('请在终端和浏览器完成 GitHub 授权。')
+            return
         subprocess.Popen([gh,'auth','login','--hostname','github.com','--git-protocol','https','--web'],
                          env=env,creationflags=subprocess.CREATE_NEW_CONSOLE)
         self.output.appendPlainText('请在新窗口和浏览器完成 GitHub 授权。')
 
     def git_tools(self):
         def install(report):
+            if ops.IS_MAC:
+                if not shutil.which('brew',path=ops.tools_env()['PATH']):
+                    raise RuntimeError('请先安装 Homebrew，或自行安装 Git 和 GitHub CLI。')
+                return ops.run('brew','install','git','gh',timeout=900)
             for name,exe in [('Git.Git','git'),('GitHub.cli','gh')]:
                 if not shutil.which(exe,path=ops.tools_env()['PATH']):
                     report('正在安装 '+name)

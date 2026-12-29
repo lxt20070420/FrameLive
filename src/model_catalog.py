@@ -1,6 +1,6 @@
 """Read the ONNX directory without building GPU engines for unselected models."""
 from ast import literal_eval
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 import hashlib
 import json
@@ -10,7 +10,7 @@ import tempfile
 import onnxruntime as ort
 
 from detector import (ROOT, MODELS, RED_SIZES, RED_NAMES, RED_PATH, red_path, Detector, CudaContextError,
-                      HEAD, BODY, HEAD_VIEW, ClassLabel, _load_gpu, _apple_session)
+                      BODY, HEAD, HEAD_VIEW, ITEM, CENTER_SIZE, ClassLabel, _load_gpu, _apple_session)
 
 DUAL = '@dual416'
 PRIMARY = '7-wa-v26s-416x.onnx'
@@ -163,52 +163,82 @@ def configured_file(cfg):
 
 
 @dataclass(frozen=True)
+class ClassRule:
+    visible: bool = True
+    category: str = BODY
+    aim: bool = False
+    dx: int = 0
+    dy: int = 0
+
+    def __post_init__(self):
+        if (type(self.visible) is not bool or type(self.aim) is not bool
+                or self.category not in (BODY,HEAD,ITEM)
+                or any(type(v) is not int or abs(v)>CENTER_SIZE for v in (self.dx,self.dy))):
+            raise ValueError('无效的模型类别设置')
+
+
+@dataclass(frozen=True)
 class Selection:
     spec: Spec
-    # 0 hidden, 1 visible, 2 head for display, 3 explicitly selected head target.
-    roles: tuple
+    rules: tuple
     priority: tuple = ()
 
     def __post_init__(self):
-        # Class numbers never change. Ignore stale or duplicate entries, and
-        # append newly enabled classes after the user's existing choices.
-        active={i for i,r in enumerate(self.roles) if r==3}
+        active={i for i,rule in enumerate(self.rules) if rule.aim}
         order=dict.fromkeys(i for i in self.priority if type(i) is int and i in active)
         object.__setattr__(self,'priority',tuple(order)+tuple(sorted(active-order.keys())))
 
     def record(self):
-        return dict(names=list(self.spec.names),roles=list(self.roles),priority=list(self.priority))
+        return dict(names=list(self.spec.names),rules=[asdict(r) for r in self.rules],
+                    priority=list(self.priority))
 
     def labels(self):
         ranks={key:rank for rank,key in enumerate(self.priority)}
-        return tuple(ClassLabel(('',BODY,HEAD_VIEW,HEAD)[r],i,name,ranks.get(i))
-                     for i,(name,r) in enumerate(zip(self.spec.names,self.roles,strict=True)))
+        labels=[]
+        for i,(name,rule) in enumerate(zip(self.spec.names,self.rules,strict=True)):
+            role=rule.category
+            if not rule.visible and not rule.aim:role=''
+            elif role==HEAD and not rule.aim:role=HEAD_VIEW
+            labels.append(ClassLabel(role,i,name,ranks.get(i),rule.visible,(rule.dx,rule.dy)))
+        return tuple(labels)
 
     def fields(self):
         return dict(selection=self,game=self.spec.game,inputWidth=self.spec.size[0],
-                    redSize=self.spec.red,hasHeads=any(r>=2 for r in self.roles),
-                    hasTargets=3 in self.roles)
+                    redSize=self.spec.red,hasHeads=any(r.category==HEAD and (r.visible or r.aim) for r in self.rules),
+                    hasTargets=bool(self.priority))
+
+
+def default_rule(spec,i,legacy=None):
+    name=spec.names[i].split(' · ')[-1].casefold()
+    if legacy is None:
+        visible=(i==0 or spec.names[i]=='640 · Head') if spec.parts else not (spec.names==RED_NAMES and i>=4)
+        head=name in ('头','靶场头','head')
+    else:
+        visible=legacy>0
+        head=legacy>=2
+    item=name in ('道具','闪光','tool','item','prop','dj')
+    category=HEAD if head else ITEM if item else BODY
+    return ClassRule(visible,category,legacy==3)
 
 
 def selection(spec,cfg):
-    rules=cfg.get('modelClasses',{})
-    saved=rules.get(spec.file) if isinstance(rules,dict) else None
+    models=cfg.get('modelClasses',{})
+    saved=models.get(spec.file) if isinstance(models,dict) else None
     if isinstance(saved,dict) and saved.get('names')==list(spec.names):
+        priority=saved.get('priority')
+        priority=tuple(priority) if isinstance(priority,list) else ()
+        rules=saved.get('rules')
+        if isinstance(rules,list) and len(rules)==len(spec.names):
+            try:
+                return Selection(spec,tuple(ClassRule(**r) for r in rules),priority)
+            except (TypeError,ValueError):
+                pass
+        # Legacy roles encoded visibility, head classification and aim together.
         roles=saved.get('roles')
-        if (isinstance(roles,list) and len(roles)==len(spec.names) and
-                all(type(i)==int and 0<=i<=3 for i in roles)):
-            order=saved.get('priority')
-            return Selection(spec,tuple(roles),tuple(order) if isinstance(order,list) else ())
-    # Names that are unambiguous may be highlighted, never opt a class into output.
-    roles=[]
-    for i,name in enumerate(spec.names):
-        if spec.parts:
-            roles.append(1 if i==0 else 2 if name=='640 · Head' else 0)
-        elif spec.names==RED_NAMES and i>=4:
-            roles.append(0)
-        else:
-            roles.append(2 if name.casefold() in ('头','靶场头','head') else 1)
-    return Selection(spec,tuple(roles))
+        if ('rules' not in saved and isinstance(roles,list) and len(roles)==len(spec.names)
+                and all(type(r) is int and 0<=r<=3 for r in roles)):
+            return Selection(spec,tuple(default_rule(spec,i,r) for i,r in enumerate(roles)),priority)
+    return Selection(spec,tuple(default_rule(spec,i) for i in range(len(spec.names))))
 
 
 def load_selection(choice,index,previous=None,old=None):
@@ -220,8 +250,8 @@ def load_selection(choice,index,previous=None,old=None):
         if previous and old and old.spec==spec and not cuda_failed:
             first,second=previous,previous.head_model
         else:
-            first=load_selection(Selection(a,choice.roles[:split]),index)
-            second=load_selection(Selection(b,choice.roles[split:]),index)
+            first=load_selection(Selection(a,choice.rules[:split]),index)
+            second=load_selection(Selection(b,choice.rules[split:]),index)
         # Keep the shared editor IDs and ranks across both inference sessions.
         return replace(first,name=spec.title,labels=labels[:split],
                        head_model=replace(second,labels=labels[split:]))

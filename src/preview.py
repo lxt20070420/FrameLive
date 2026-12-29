@@ -3,7 +3,7 @@ import time
 from PySide6.QtCore import QRectF, Qt, QPointF
 from PySide6.QtGui import QImage, QPainter, QPen, QColor, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import QWidget
-from detector import COLORS, HEAD
+from detector import COLORS, target_point
 from preview_frame import draw_preview
 import realtime
 import runtime as rt
@@ -64,20 +64,21 @@ class Preview(QWidget):
         self.item=self.mark=None
         self.recorder=None
         self.card=False
+        self.video=False
 
     def sync(self):
         obj=rt.stream
         item=obj.preview if obj and not obj.stop.is_set() else None
         mark=None
         if item:
-            if time.perf_counter()-item[-1]>realtime.MAX_FRAME_AGE:
+            if time.perf_counter()-item[-1]>obj.preview_age:
                 item=None
             elif obj.link:
                 visible=item[4]
                 if visible and obj.link.visible and visible[1]==obj.gesture:
                     mark=(visible[2],)
             elif rt.overlay.marks_visible:
-                mark=tuple(((l+r)/2,(t+b)/2) for l,t,r,b,_,k in item[1] if k==HEAD)
+                mark=tuple(p for box in item[1] if (p:=target_point(box,item[2:4])) is not None)
         if self.recorder:
             if obj is not self.recorder.stream or obj.stop.is_set():
                 self.recorder.stop()
@@ -95,7 +96,7 @@ class Preview(QWidget):
                 obj=rt.stream
                 draw_live(p,self,self.item,self.mark,obj.link.radius if obj and obj.link else None)
                 stamp=self.item[-1]
-                if obj and obj.card and stamp>=obj.metrics.start:
+                if obj and (obj.card or obj.video) and stamp>=obj.metrics.start:
                     rt.state['draw']=round(1000*(time.perf_counter()-stamp),1)
             elif not rt.state['live'] and not self.still.isNull():
                 draw_preview(p,self,self.still)
@@ -115,7 +116,7 @@ class Preview(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor('#57dfbf'))
         p.drawPolygon([QPointF(cx-5,cy-9),QPointF(cx+10,cy),QPointF(cx-5,cy+9)])
-        title='等待视频信号' if rt.state['live'] else ('选择采集设备' if self.card else '选择捕获窗口')
+        title='等待视频信号' if rt.state['live'] else ('选择本地录像' if self.video else '选择采集设备' if self.card else '选择捕获窗口')
         p.setPen(QColor('#e6edf8'))
         p.setFont(QFont('Microsoft YaHei UI',13,QFont.DemiBold))
         p.drawText(QRectF(0,cy+38,w,32),Qt.AlignCenter,title)

@@ -1,9 +1,10 @@
 # PyInstaller spec for a native Apple Silicon application with camera permissions.
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks.qt import pyside6_library_info
 a = Analysis(['src/mac_app.py'], pathex=['src'],
-             binaries=collect_dynamic_libs('onnxruntime'),
-             hiddenimports=['PySide6.QtMultimedia','PySide6.QtNetwork'],
-             excludes=['trt_session','cuda_video','tensorrt_bindings'])
+             binaries=collect_dynamic_libs('onnxruntime')+pyside6_library_info.collect_plugins('permissions'),
+             hiddenimports=['PySide6.QtMultimedia','PySide6.QtNetwork','serial.tools.list_ports_osx']+collect_submodules('Quartz.CoreGraphics'),
+             excludes=['trt_session','cuda_video','tensorrt_bindings','windows_capture','mjpeg','cv2_enumerate_cameras'])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], name='FrameLive', exclude_binaries=True,
           console=False, target_arch='arm64', upx=False)

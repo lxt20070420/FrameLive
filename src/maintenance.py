@@ -1,4 +1,4 @@
-"""Windows checkout maintenance. This entry point also runs before Qt is installed."""
+"""FrameLive checkout maintenance. This entry point also runs before Qt is installed."""
 import contextlib
 import hashlib
 import json
@@ -11,12 +11,15 @@ import sys
 import urllib.request
 from datetime import datetime
 
-ROOT = Path(__file__).resolve().parents[1]
+IS_MAC = sys.platform=='darwin'
+BRANCH = 'mac' if IS_MAC else 'main'
+ROOT = (Path(sys.executable).resolve().parents[3] if IS_MAC and getattr(sys,'frozen',False)
+        else Path(__file__).resolve().parents[1])
 LOCAL = ROOT / '.framelive'
 PREFS = LOCAL / 'sync.json'
 LOG = LOCAL / 'maintenance.log'
-PYTHON = ROOT / '.venv/Scripts/python.exe'
-PATHS = ['src/*.py', 'models/*.onnx', 'models/类别.txt', 'tests/*.py',
+PYTHON = ROOT / ('.venv-mac/bin/python' if IS_MAC else '.venv/Scripts/python.exe')
+PATHS = ['src/*.py', 'mac-presets/*.json', 'models/*.onnx', 'models/类别.txt', 'tests/*.py',
          'README.md', 'README.txt', 'start.bat', 'FrameLive.spec',
          'Mac使用说明.txt', 'Mac测速.command', 'MacBook启动.command',
          'requirements.txt', 'requirements-trt.txt', 'requirements-mac.txt',
@@ -52,11 +55,16 @@ def log(message):
 
 @contextlib.contextmanager
 def exclusive():
-    import msvcrt
     LOCAL.mkdir(exist_ok=True)
     with (LOCAL/'update.lock').open('a+b') as lock:
         lock.seek(0)
-        try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        try:
+            if IS_MAC:
+                import fcntl
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         except OSError:raise RuntimeError('另一项维护任务正在运行，请稍后重试。') from None
         yield
 
@@ -65,6 +73,7 @@ def tools_env():
     env=os.environ.copy()
     folders=[Path(env.get('ProgramFiles','C:/Program Files'))/name
              for name in ('Git/cmd','GitHub CLI')]
+    if IS_MAC:folders=[Path('/opt/homebrew/bin'),Path('/usr/local/bin')]
     env['PATH']=os.pathsep.join([*(str(p) for p in folders if p.is_dir()),env['PATH']])
     env.update(GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='never',GH_PROMPT_DISABLED='1',
                GH_NO_UPDATE_NOTIFIER='1',GH_PAGER='cat',PYTHONUTF8='1')
@@ -81,7 +90,7 @@ def run(*args,timeout=120):
     if not exe:raise RuntimeError(f'未找到 {args[0]}，请先安装。')
     result=subprocess.run([exe,*args[1:]],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,
-                          creationflags=subprocess.CREATE_NO_WINDOW)
+                          creationflags=0 if IS_MAC else subprocess.CREATE_NO_WINDOW)
     text=result.stdout.decode('utf8','replace').replace('\r\r\n','\n').strip()
     if result.returncode:
         text=result.stderr.decode('utf8','replace').strip() or text
@@ -98,8 +107,8 @@ def git(*args,timeout=120):
 def repository():
     if not (ROOT/'.git').exists():
         raise RuntimeError('此目录没有 Git 记录。请用 Git 克隆仓库，勿使用 ZIP 下载。')
-    if git('branch','--show-current')!='main':
-        raise RuntimeError('仅同步 main 分支，请先检查当前分支。')
+    if git('branch','--show-current')!=BRANCH:
+        raise RuntimeError(f'仅同步 {BRANCH} 分支，请先检查当前分支。')
     url=git('remote','get-url','origin')
     match=re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?',url)
     if not match or git('remote','get-url','--push','--all','origin')!=url:
@@ -111,9 +120,9 @@ def status():
     name=repository()
     changes=git('status','--porcelain','--untracked-files=all','--',*PATHS)
     head=git('rev-parse','--short','HEAD')
-    summary=f'{name}  ·  main  ·  {head}'
-    if git('branch','--remotes','--list','origin/main'):
-        ahead,behind=git('rev-list','--left-right','--count','HEAD...origin/main').split()
+    summary=f'{name}  ·  {BRANCH}  ·  {head}'
+    if git('branch','--remotes','--list',f'origin/{BRANCH}'):
+        ahead,behind=git('rev-list','--left-right','--count',f'HEAD...origin/{BRANCH}').split()
         summary+=f'  ·  待推送 {ahead}  ·  待拉取 {behind}'
     return summary+'\n'+(changes or '同步范围内没有未提交改动')
 
@@ -122,8 +131,8 @@ def publish(report=log):
     """Create a private personal repository, or retry its initial push."""
     login=run('gh','api','user','--jq','.login')
     name=f'{login}/FrameLive'
-    if not (ROOT/'.git').is_dir() or git('branch','--show-current')!='main':
-        raise RuntimeError('请在 FrameLive 的 main 分支运行。')
+    if not (ROOT/'.git').is_dir() or git('branch','--show-current')!=BRANCH:
+        raise RuntimeError(f'请在 FrameLive 的 {BRANCH} 分支运行。')
     if 'origin' not in git('remote').splitlines():
         report(f'正在创建私有仓库 {name}…')
         run('gh','repo','create',name,'--private','--description','FrameLive desktop workspace')
@@ -132,13 +141,13 @@ def publish(report=log):
         raise RuntimeError('已有其他远端，已取消创建。')
     if run('gh','api','repos/'+name,'--jq','.private')!='true':
         raise RuntimeError('仓库未设为私有，已取消上传。')
-    remote=git('ls-remote','--heads','origin','main')
+    remote=git('ls-remote','--heads','origin',BRANCH)
     head=git('rev-parse','HEAD')
     if remote and remote.split()[0]!=head:
         raise RuntimeError('远端已有内容，请使用拉取或上传。')
     report('正在上传初始版本和模型，请稍候…')
-    git('push','--set-upstream','origin','main',timeout=1800)
-    if git('ls-remote','--heads','origin','main').split()[0]!=head:
+    git('push','--set-upstream','origin',BRANCH,timeout=1800)
+    if git('ls-remote','--heads','origin',BRANCH).split()[0]!=head:
         raise RuntimeError('远端版本未通过核对。')
     return '上传成功 · https://github.com/'+name
 
@@ -148,20 +157,20 @@ def fetch():
     info=json.loads(run('gh','api','repos/'+name,'--jq','{private,full_name}',timeout=30))
     if not info['private'] or info['full_name'].casefold()!=name.casefold():
         raise RuntimeError('只允许同步已确认的 GitHub 私有仓库。')
-    git('fetch','--no-tags','origin','refs/heads/main:refs/remotes/origin/main',timeout=300)
+    git('fetch','--no-tags','origin',f'refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}',timeout=300)
 
 
 def sync(action,report=log):
-    report('正在检查 GitHub 私有仓库的 main 分支…')
+    report(f'正在检查 GitHub 私有仓库的 {BRANCH} 分支…')
     fetch()
     if action=='check':return status()
-    ahead,behind=map(int,git('rev-list','--left-right','--count','HEAD...origin/main').split())
+    ahead,behind=map(int,git('rev-list','--left-right','--count',f'HEAD...origin/{BRANCH}').split())
     if ahead and behind:raise RuntimeError('两端都有新提交。请在 Git 中合并后再同步，未覆盖任何文件。')
     if action=='pull':
         if not behind:return '本地已是最新版本。' if not ahead else f'本地领先 {ahead} 个提交，尚未上传。'
         if git('status','--porcelain','--untracked-files=normal'):
             raise RuntimeError('存在本地改动，已保留。请先提交或暂存改动并清理工作区。')
-        git('merge','--ff-only','--no-overwrite-ignore','origin/main')
+        git('merge','--ff-only','--no-overwrite-ignore',f'origin/{BRANCH}')
         return f'已拉取 {behind} 个提交。请重新启动面板，启动脚本会检查依赖。'
     if action not in ('push','auto'):raise ValueError(action)
     if behind:raise RuntimeError('远端有新提交，先拉取并处理本地改动。')
@@ -190,7 +199,7 @@ def sync(action,report=log):
             raise
     elif not ahead:return '没有需要上传的变更。'
     report('正在推送到私有仓库…')
-    git('push','origin','HEAD:refs/heads/main',timeout=900)
+    git('push','origin',f'HEAD:refs/heads/{BRANCH}',timeout=900)
     return '已上传 · '+git('rev-parse','--short','HEAD')
 
 
@@ -210,6 +219,10 @@ def deps(trt=False,force=False):
 
 
 def main(task):
+    if task=='start' and IS_MAC:
+        if prefs()['pull']:
+            with exclusive():log(sync('pull'))
+        return
     if task=='start':
         import ctypes
         kernel=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -232,16 +245,36 @@ def main(task):
 
 
 def on_exit(task):
+    if IS_MAC:
+        env=tools_env()
+        env['PYINSTALLER_RESET_ENVIRONMENT']='1'
+        if task in ('repair','restart'):
+            subprocess.Popen([str(PYTHON),'-B','src/maintenance.py','reopen',str(os.getpid()),task],
+                             cwd=ROOT,env=env,start_new_session=True)
+        elif prefs()['push']:
+            subprocess.Popen([str(PYTHON),'-B','src/maintenance.py','exit'],cwd=ROOT,env=env,start_new_session=True)
+        return
     if task in ('repair','trt','restart'):
         # Use an independent interpreter so pip can replace Qt/ORT DLLs.
         subprocess.Popen([str(PYTHON),'-B',str(Path(__file__).resolve()),'reopen',
                           str(os.getpid()),task],cwd=ROOT,creationflags=subprocess.CREATE_NEW_CONSOLE)
     elif prefs()['push']:
         subprocess.Popen([sys.executable,'-B',str(Path(__file__).resolve()),'exit'],
-                         cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
+                         cwd=ROOT,creationflags=0 if IS_MAC else subprocess.CREATE_NO_WINDOW)
 
 
 def reopen(pid,task):
+    if IS_MAC:
+        import time
+        for _ in range(300):
+            try:os.kill(pid,0)
+            except ProcessLookupError:break
+            time.sleep(.1)
+        else:raise RuntimeError('面板尚未退出，未修改依赖。')
+        args=['/bin/bash','./MacBook启动.command']
+        if task=='repair':args.append('--repair')
+        subprocess.run(args,cwd=ROOT,check=True)
+        return
     import ctypes
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
     kernel.OpenProcess.restype=ctypes.c_void_p
@@ -262,5 +295,5 @@ if __name__=='__main__':
         else:main(sys.argv[1])
     except Exception as exc:
         log('维护失败 · '+str(exc))
-        if sys.argv[1]=='reopen' and sys.stdin:input('按回车关闭窗口，之后可双击 start.bat 重新启动。')
+        if not IS_MAC and sys.argv[1]=='reopen' and sys.stdin:input('按回车关闭窗口，之后可双击 start.bat 重新启动。')
         sys.exit(1)

@@ -1,20 +1,35 @@
 """Window capture and latest-frame inference. Only the Qt thread touches the overlay."""
 import ctypes as ct
 from ctypes import wintypes as wt
-from threading import Event,Lock,Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore,Event,Lock,Thread
 from time import perf_counter as clock
 import math
+import sys
+import os
 import cv2
 import numpy as np
 from coordinates import Publisher
 from frame_metrics import Metrics
-from detector import HEAD, counts, detect, native_region
+from detector import HEAD, counts, detect, native_region, target_point, visible_boxes
 
 MAX_FRAME_AGE=.150
 
 
+IS_MAC=sys.platform=='darwin'
+
+def key_down(code):
+    if IS_MAC:
+        from mac_desktop import key_down as mac_key
+        return mac_key(code)
+    return bool(ct.windll.user32.GetAsyncKeyState(code)&0x8000)
+
+
 def devices():
     """Enumerate DirectShow filters without opening a camera or reading frames."""
+    if IS_MAC:
+        import mac_media
+        return mac_media.devices()
     from cv2_enumerate_cameras import enumerate_cameras
     result={}
     for d in enumerate_cameras(cv2.CAP_DSHOW):
@@ -23,35 +38,117 @@ def devices():
     return result
 
 
+def capture_subtype(name,width,height,fps,mode):
+    if mode!='auto':return mode
+    if fps>120:return 'MJPG'
+    if name=='VC-007PRO' and (width,height) in ((1920,1080),(2560,1440)):
+        return 'NV12'
+    return None
+
+
+def mjpeg_rate(name,width,height,fps):
+    # VC-007PRO negotiates 1080p144 as 120. Select a native MJPEG mode,
+    # then sample before decoding if the requested rate is lower.
+    if name=='VC-007PRO' and fps:
+        if (width,height)==(1920,1080):return 240
+        if (width,height)==(2560,1440):return 144
+    return fps
+
+
+def configure_video(cap,width,height,fps,subtype,strict):
+    if width and height:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT,height)
+    if fps:cap.set(cv2.CAP_PROP_FPS,fps)
+    # DirectShow can renegotiate the subtype when setting size or frame rate.
+    if subtype:
+        cap.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*subtype))
+    code=int(cap.get(cv2.CAP_PROP_FOURCC)) & 0xffffffff
+    raw=code.to_bytes(4,'little')
+    actual=raw.decode('ascii') if all(32<=n<127 for n in raw) else '默认格式'
+    if strict and actual!=subtype:
+        raise RuntimeError(f'设备未接受 {subtype}，实际为 {actual}，请调整分辨率、帧率或选择自动格式')
+    return 'MJPEG' if actual=='MJPG' else actual
+
+
 class VideoInput:
     def __init__(self,stream):
         self.stream=stream
         self.reader=Thread(target=self.read,daemon=True)
         self.reader.start()
 
+    def read_mjpeg(self,key,name,width,height,fps):
+        """Read compressed DirectShow packets before the slow system decoder."""
+        import av
+        from mjpeg import decode_centre,library
+        st=self.stream
+        rate=mjpeg_rate(name,width,height,fps)
+        opts={'video_size':f'{width}x{height}','rtbufsize':'16M',
+              'probesize':'32','analyzeduration':'0'}
+        if rate:opts['framerate']=str(rate)
+        device='@device_pnp_'+key if key.startswith('\\\\?\\') else name
+        try:
+            source=av.open('video='+device,format='dshow',options=opts,timeout=(5.,1.))
+        except av.error.FFmpegError:
+            return False
+        with source:
+            video=source.streams.video[0]
+            if video.codec_context.name!='mjpeg':return False
+            st.pixel_format='MJPEG · 中心解码' if library() else 'MJPEG'
+            workers=min(8,max(2,(os.cpu_count() or 4)//2))
+            slots=BoundedSemaphore(workers)
+            failures=0
+            def decode(packet,stamp):
+                nonlocal failures
+                try:
+                    if st.stop.is_set():return
+                    decoded=decode_centre(packet)
+                    if decoded is None:
+                        failures+=1
+                        if failures>12:raise ValueError('连续收到无效视频帧，请检查采集卡信号')
+                        return
+                    failures=0
+                    st.publish_patch(*decoded,stamp)
+                except Exception as exc:
+                    st.error=f'MJPEG 解码失败 · {exc}'
+                    st.stop.set()
+                    st.wake.set()
+                finally:
+                    slots.release()
+            # Keep at most one packet per decoder. Drop overload instead of
+            # building a backlog that would show old frames after a slowdown.
+            with ThreadPoolExecutor(workers,thread_name_prefix='MJPEG') as pool:
+                due=0.
+                for packet in source.demux(video):
+                    if st.stop.is_set():break
+                    if not packet.size:continue
+                    stamp=clock()
+                    if rate>fps and fps:
+                        if stamp<due:continue
+                        due=max(due+1/fps,stamp+1/fps-1/rate)
+                    if slots.acquire(blocking=False):
+                        pool.submit(decode,packet,stamp)
+            if not st.stop.is_set():raise RuntimeError('MJPEG 采集已中断，请检查采集卡信号')
+        return True
+
     def read(self):
         cap=None
         st=self.stream
         try:
-            key,width,height,fps=st.card
+            key,width,height,fps=st.card[:4]
+            mode=st.card[4] if len(st.card)>4 else 'auto'
             inputs=devices()
             if key not in inputs:
                 raise RuntimeError('采集设备已断开，请刷新设备列表')
             if st.stop.is_set():return
-            cap=cv2.VideoCapture(inputs[key][0],cv2.CAP_DSHOW)
+            index,name=inputs[key]
+            subtype=capture_subtype(name,width,height,fps,mode)
+            if subtype=='MJPG' and width and height:
+                if self.read_mjpeg(key,name,width,height,fps) or st.stop.is_set():return
+            cap=cv2.VideoCapture(index,cv2.CAP_DSHOW)
             if not cap.isOpened():
                 raise RuntimeError('无法打开采集设备，请检查连接、相机权限和设备占用')
-            if width and height:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH,width)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT,height)
-            if fps:cap.set(cv2.CAP_PROP_FPS,fps)
-            # DirectShow may report the requested rate while streaming 60 Hz
-            # in its default format. Negotiate NV12 last on the tested card.
-            if inputs[key][1]=='VC-007PRO' and (width,height) in ((1920,1080),(2560,1440)):
-                cap.set(cv2.CAP_PROP_FOURCC,cv2.VideoWriter_fourcc(*'NV12'))
-            code=int(cap.get(cv2.CAP_PROP_FOURCC)) & 0xffffffff
-            fourcc=code.to_bytes(4,'little')
-            st.pixel_format=fourcc.decode('ascii') if all(32<=n<127 for n in fourcc) else '默认格式'
+            st.pixel_format=configure_video(cap,width,height,fps,subtype,mode!='auto')
             failures=0
             while not st.stop.is_set():
                 ok,frame=cap.read()
@@ -82,6 +179,9 @@ class VideoInput:
 
 
 def windows():
+    if IS_MAC:
+        import mac_media
+        return mac_media.manager.list_windows()
     u=ct.windll.user32
     result={}
     @ct.WINFUNCTYPE(wt.BOOL,wt.HWND,wt.LPARAM)
@@ -103,6 +203,9 @@ def client_origin(hwnd):
 
 def bounds(hwnd,frame_size):
     """Return the captured area in screen pixels, None when hidden, () during resize."""
+    if IS_MAC:
+        import mac_media
+        return mac_media.bounds(hwnd,frame_size)
     u=ct.windll.user32
     u.GetForegroundWindow.restype=wt.HWND
     if u.GetForegroundWindow()!=hwnd or u.IsIconic(wt.HWND(hwnd)):return None
@@ -171,6 +274,10 @@ class Stream:
         self.pixel_format=''
         self.metrics=Metrics()
         self.hwnd=hwnd
+        self.video=hwnd if isinstance(hwnd,str) else None
+        # Offline replay may use a large CPU-only model. This does not affect
+        # the time limit for live overlays, coordinates or device output.
+        self.preview_age=1.0 if self.video else MAX_FRAME_AGE
         self.link=link
         self.accel='cpu'
         self.processing=''
@@ -178,12 +285,14 @@ class Stream:
         self.gesture=clock() if link and link.automatic else None
         self.stop=Event();self.wake=Event();self.lock=Lock()
         self.frame=None;self.result=None;self.preview=None;self.error=''
+        self.latest_stamp=None
+        self.marker=None
     def update_key(self,held):
         if not held:self.gesture=None
         elif self.gesture is None:self.gesture=clock()
     def pointer(self,stamp):
-        visible=self.link.visible if self.link else None
-        if (visible and visible[:2]==(stamp,self.gesture) and not self.stop.is_set()
+        visible=self.marker
+        if (visible and self.link.visible is visible and visible[:2]==(stamp,self.gesture) and not self.stop.is_set()
                 and clock()-stamp<=MAX_FRAME_AGE):
             return visible[2]
     def process_output(self,publisher,ok,stamp,size,key,boxes=(),frame=None):
@@ -201,7 +310,7 @@ class Stream:
         window_ready=(bool(self.card) or self.link.mode=='preview'
                       or bool(gesture and bounds(self.hwnd,size)))
         if (not gesture or gesture>stamp or gesture!=self.gesture
-                or (not self.link.automatic and not self.link.reader and not ct.windll.user32.GetAsyncKeyState(key) & 0x8000)):
+                or (not self.link.automatic and not self.link.reader and not key_down(key))):
             gesture=None
         pan=None
         if (self.card and gesture and points and frame is not None
@@ -211,20 +320,22 @@ class Stream:
             self.background.last=None
         if clock()-stamp>MAX_FRAME_AGE:points=[]
         if not self.stop.is_set():
-            # Match this frame's UDP centres to their original model classes.
-            # Identical centres use the box from the higher-priority class.
-            ranks,heads={},{}
-            for l,t,r,b,_,kind in boxes:
-                if kind!=HEAD:continue
-                point=((l+r)/2,(t+b)/2)
-                rank=getattr(kind,'priority',None)
-                if rank is None:rank=0
+            # Resolve coincident adjusted points by class priority.
+            ranks,targets={},{}
+            for box in boxes:
+                point=target_point(box,size)
+                if point is None:continue
+                rank=getattr(box.kind,'priority',None) or 0
                 if point not in ranks or rank<ranks[point]:
                     ranks[point]=rank
-                    heads[point]=(l,t,r,b)
-            widths={p:max(1,r-l) for p,(l,_,r,_) in heads.items()}
+                    targets[point]=box
+            widths={p:max(1,box.right-box.left) for p,box in targets.items()}
             self.link.step(points,size,stamp,gesture,window_ready,widths,pan,ranks)
+            self.marker=self.link.visible if any(ranks[p]==self.link.active_rank and
+                getattr(box.kind,'visible',True) for p,box in targets.items()) else None
             if not self.link.shot:return
+            # The existing trigger remains limited to original head rectangles.
+            heads={p:box[:4] for p,box in targets.items() if box.kind==HEAD}
             # Only the current local detection, never the predicted point or a
             # delayed UDP coordinate, can authorise a click.
             if not self.card or not ok or clock()-stamp>MAX_FRAME_AGE:
@@ -233,31 +344,42 @@ class Stream:
             if heads and not points:
                 return
             if not self.link.reader:
-                held=bool(ct.windll.user32.GetAsyncKeyState(key)&0x8000)
+                held=bool(key_down(key))
             def valid():
                 if self.link.reader:
                     self.link.reader.begin()
                     if not self.link.button_held():return False
-                elif not ct.windll.user32.GetAsyncKeyState(key)&0x8000:
+                elif not key_down(key):
                     return False
                 return (not self.stop.is_set() and gesture is not None and gesture==self.gesture
                         and clock()-stamp<=MAX_FRAME_AGE)
             self.link.check_trigger(stamp,size,heads,pan,held,valid)
-    def push(self,frame):
+    def push(self,frame,stamp=None):
         if self.stop.is_set():return
-        stamp=clock()
+        if stamp is None:stamp=clock()
         h,w=frame.shape[:2]
         # Copy the same native patch for WGC and DirectShow. WGC storage is
         # invalid after its callback. Model resizing happens only in detect().
         x,y,rw,rh=native_region(w,h)
         small=frame[y:y+rh,x:x+rw].copy()
+        self.publish_patch(small,w,h,stamp)
+
+    def publish_patch(self,small,w,h,stamp):
+        if self.stop.is_set():return
         gpu=self.accel in ('auto','cuda')
         resized=clock()
         item=(stamp,small,w,h,resized,gpu)
         with self.lock:
+            # Parallel JPEG decodes can finish out of order after the consumer
+            # has already taken the newer frame and cleared self.frame.
+            if self.latest_stamp is not None and stamp<=self.latest_stamp:return
+            self.latest_stamp=stamp
             self.metrics.add('capture',resized,resized-stamp,self.frame is not None)
             self.frame=item;self.wake.set()
     def start(self):
+        if IS_MAC:
+            import mac_media
+            return mac_media.Control(mac_media.manager,self)
         if self.card:return VideoInput(self)
         from windows_capture import WindowsCapture
         cap=WindowsCapture(window_hwnd=self.hwnd,cursor_capture=False)
@@ -336,6 +458,7 @@ class Stream:
                     state['udpStatus']='发送中' if ok else '发送失败'
                     if self.link:
                         self.process_output(publisher,ok,stamp,(w,h),state['track']['key']['code'],boxes,frame)
+                boxes=visible_boxes(boxes)
                 self.result=(stamp,boxes,(w,h))
                 if on_result is not None:on_result()
                 if now-last>1:begin=now;count=0
@@ -343,8 +466,7 @@ class Stream:
                 if now-begin>=.5:
                     state['fps']=round(count/(now-begin),1);count=0;begin=now
                 state.update(infer=round((now-start)*1000,1),latency=round((now-stamp)*1000,1),status=counts(boxes))
-                self.preview=(frame,boxes,w,h,self.link.visible if self.link else None,
-                              None,stamp)
+                self.preview=(frame,boxes,w,h,self.marker,None,stamp)
         finally:
             self.stop.set()
             try:

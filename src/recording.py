@@ -79,7 +79,7 @@ class Recording(QThread):
             while True:
                 now = perf_counter()
                 item, mark, radius = self.latest
-                if item is None or now - item[-1] > MAX_FRAME_AGE:
+                if item is None or now - item[-1] > getattr(self.stream,'preview_age',MAX_FRAME_AGE):
                     item, mark = None, None
                 else:
                     has_video = True
