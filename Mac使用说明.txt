@@ -1,5 +1,7 @@
 FrameLive   /   Apple Silicon 画面识别版
 
+本版本仅提供代码。请在项目根目录创建 models 文件夹并放入自己的 ONNX 模型。旧版用户请先保留原目录，另行克隆新版，再复制本机模型和配置。
+
 完整参数手册见仓库 README.md 的「Mac 版」「模型类别」「检测」和「配置管理」。使用独立压缩包时可登录 GitHub 查看。
 https://github.com/lxt20070420/FrameLive/blob/main/README.md#mac-版
 
@@ -20,7 +22,7 @@ https://github.com/lxt20070420/FrameLive/blob/main/README.md#mac-版
 · Mac 版仅含画面识别与测速，不含 Windows 的串口控制、热键、悬浮层及 UDP 输出。Windows 版仍用原来的 start.bat。
 
 配置
-参数自动保存到 settings-mac.json。配置管理中的「另存为」保存快照，「应用」将方案载入工作区。可覆盖、改名、删除。预置 mac瓦罗兰特 选用 320。
+参数自动保存到 settings-mac.json。配置管理中的「另存为」保存快照，「应用」将方案载入工作区。可覆盖、改名、删除。
 Windows 配置独立保存在 settings.json 和 profiles 文件夹，Mac 配置保存在 profiles-mac。Mac 压缩包不携带 Windows 设备标识或视频。
 
 测速

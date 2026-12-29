@@ -854,7 +854,7 @@ class Panel(QWidget):
         needs_port=serial or remote
         idle=not (s['busy'] or s['pending'])
         self.updates.setEnabled(idle and not live)
-        self.updates.setToolTip('同步 GitHub、安装依赖和驱动' if idle else '请先停止识别或等待任务完成')
+        self.updates.setToolTip('获取更新、安装依赖和驱动' if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
         self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
