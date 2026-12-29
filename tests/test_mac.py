@@ -46,20 +46,6 @@ class MacTests(unittest.TestCase):
             self.assertEqual(json.loads((root/'profiles/三角洲.json').read_text('utf8')),{'existing':True})
             self.assertEqual(json.loads((root/'settings-mac.json').read_text('utf8')),config)
 
-    def test_seed_preserves_customizations(self):
-        with TemporaryDirectory() as folder:
-            root=Path(folder)
-            write_json(root/'mac-presets/workspace.json',{'conf':15})
-            write_json(root/'mac-presets/三角洲.json',{'conf':35})
-            write_json(root/'settings.json',{'conf':90})
-            mac_ui.install_presets(root)
-            self.assertEqual(json.loads((root/'settings.json').read_bytes())['conf'],90)
-            profile=root/'profiles/三角洲.json'
-            self.assertEqual(json.loads(profile.read_bytes())['conf'],35)
-            profile.unlink()
-            mac_ui.install_presets(root)
-            self.assertFalse(profile.exists())
-
     def test_existing_workspace(self):
         with TemporaryDirectory() as folder:
             root=Path(folder)

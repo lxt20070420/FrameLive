@@ -96,23 +96,16 @@ class Updates(QDialog):
                 btn.clicked.connect(lambda _,f=action:f())
                 self.controls.append(btn)
                 line.addWidget(btn)
-        title('GitHub  ·  项目同步')
+        title('GitHub  ·  获取更新')
         buttons(('检查更新',lambda:self.run_job(lambda out:ops.sync('check',out))),('拉取更新',lambda:self.run_job(lambda out:ops.sync('pull',out))),
-                ('上传变更',self.upload),('登录 GitHub',self.login))
+                ('登录 GitHub',self.login))
         if not (ops.ROOT/'.git').exists():
-            hint('本目录没有 Git 记录。请从 GitHub 私有仓库克隆项目后再使用同步功能。')
-        elif not self.has_remote():
-            buttons(('创建私有仓库并首次上传',self.publish))
-        line=QHBoxLayout()
-        box.addLayout(line)
+            hint('本目录没有 Git 记录。请从 GitHub 私有仓库克隆项目后再拉取更新。')
         self.pull=QCheckBox('启动时自动拉取')
-        self.push=QCheckBox('退出时自动上传')
-        prefs=ops.prefs()
-        for widget,key in ((self.pull,'pull'),(self.push,'push')):
-            widget.setChecked(prefs[key])
-            widget.toggled.connect(self.save)
-            line.addWidget(widget)
-        hint('自动上传仅提交已跟踪的源码、模型和项目说明等改动，并推送本地待发提交。新增或删除文件请手动上传。设备设置、个人配置和虚拟环境留在本机。')
+        self.pull.setChecked(ops.prefs()['pull'])
+        self.pull.toggled.connect(self.save)
+        box.addWidget(self.pull)
+        hint('面板仅检查和拉取更新。模型、设备设置和个人方案保存在本机。')
         title('运行环境')
         if ops.IS_MAC:
             buttons(('检测环境',lambda:self.run_job(inspect_environment)),
@@ -141,13 +134,8 @@ class Updates(QDialog):
             self.output.setPlainText('\n'.join(ops.LOG.read_text('utf8',errors='replace').splitlines()[-4:]))
         self.status()
 
-    @staticmethod
-    def has_remote():
-        try:return bool(ops.git('branch','--remotes','--list',f'origin/{ops.BRANCH}'))
-        except Exception:return False
-
     def save(self):
-        try:ops.save_prefs(self.pull.isChecked(),self.push.isChecked())
+        try:ops.save_prefs(self.pull.isChecked())
         except OSError as exc:QMessageBox.warning(self,'保存失败',str(exc))
 
     def status(self):
@@ -176,18 +164,6 @@ class Updates(QDialog):
             self.output.appendPlainText('请等待当前任务结束。')
             return
         super().done(code)
-
-    def upload(self):
-        try:changes=ops.status()
-        except Exception as exc:
-            self.result(False,str(exc))
-            return
-        if QMessageBox.question(self,'确认上传',changes[:1100]+'\n\n提交这些变更并推送本地待发提交？')==QMessageBox.Yes:
-            self.run_job(lambda out:ops.sync('push',out))
-
-    def publish(self):
-        if QMessageBox.question(self,'首次上传','在当前 GitHub 个人账号创建私有仓库 FrameLive，上传已提交的项目和模型？')==QMessageBox.Yes:
-            self.run_job(ops.publish)
 
     def login(self):
         env=ops.tools_env()

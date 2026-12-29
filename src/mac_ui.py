@@ -45,18 +45,6 @@ def migrate(root):
     write_json(marker,imported)
 
 
-def install_presets(root):
-    # Seed a fresh checkout once. Preserve migrated data and user deletions.
-    marker=root/'.framelive/mac-presets.json'
-    templates=root/'mac-presets'
-    if marker.exists() or not templates.is_dir():return
-    for src in sorted(templates.glob('*.json')):
-        dest=root/'settings.json' if src.name=='workspace.json' else root/'profiles'/src.name
-        if not dest.exists():
-            write_json(dest,json.loads(src.read_text('utf8')))
-    write_json(marker,{'installed':True})
-
-
 def permission(panel):
     source=panel.source.currentData()
     if source=='window':

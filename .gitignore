@@ -25,3 +25,14 @@ profiles-mac/
 recordings/
 benchmark*.json
 .framelive/
+
+# Personal model library and local presets
+models/
+mac-presets/
+*.onnx
+*.onnx.data
+*.pt
+*.pth
+*.safetensors
+*.mlmodel
+*.mlpackage/

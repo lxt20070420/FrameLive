@@ -913,7 +913,7 @@ class Panel(QWidget):
         idle=not (s['busy'] or s['pending'])
         if IS_MAC:self.measure.setEnabled(idle and not live and not self.view.recorder)
         self.updates.setEnabled(idle and not live)
-        self.updates.setToolTip(('同步 GitHub、修复依赖和管理权限' if IS_MAC else '同步 GitHub、安装依赖和驱动') if idle else '请先停止识别或等待任务完成')
+        self.updates.setToolTip(('获取更新、修复依赖和管理权限' if IS_MAC else '获取更新、安装依赖和驱动') if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
         self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
@@ -1241,7 +1241,6 @@ def main():
     if IS_MAC:
         import mac_media
         mac_ui.migrate(FILE.parent)
-        mac_ui.install_presets(FILE.parent)
         mac_media.install(app)
     app.panel=Panel()
     rt.initialize(app)
