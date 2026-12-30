@@ -2,17 +2,22 @@
 
 FrameLive 是本地视频识别面板。Windows 版支持窗口和采集卡，Apple 芯片版支持画面识别。模型保存在 `models/`。
 
-**首次安装**　代码仓库和发行包不含模型和个人配置。请在项目根目录创建 `models/` 并放入自备的 ONNX 模型。迁移时从旧目录复制本机的 `settings.json` 和 `profiles/`。旧版 Git 历史与当前版本不兼容，请保留原目录，在新目录重新克隆。
+**首次安装**　项目预留了空的模型和配置文件夹，不附带模型或个人设置。升级时请保留旧目录，在新目录解压或克隆，再从旧目录导入文件。
+
+### 导入模型和配置
+
+1. 停止识别，在 Windows「视频源」或 Mac 右侧模型区点「导入模型」，选择可信来源的单文件 `.onnx`。校验通过后，程序会保留原文件，在 `models/` 中保存副本并选中该模型。「打开模型文件夹」可查看本机文件。
+2. 点「配置管理 → 导入配置」，选择 FrameLive 保存的方案 `.json`，也可以选择旧工作区 `settings.json` 或 `settings-mac.json`。导入后按文件名选中方案，点「应用」才会载入工作区。使用前请核对模型文件名、设备和输出设置。
+3. 「打开配置文件夹」会打开 Windows 的 `profiles/` 或 Mac 的 `profiles-mac/`。工作区仍保存在项目根目录。导入不会覆盖同名文件，遇到重名时请先为待导入文件改名。
 
 **[打开参数手册](#参数手册)**　按面板页签查找每项设置的用途、默认值、取值范围和生效条件。查看[运行监测](#运行监测)可了解帧率、耗时和覆盖率。
 
 ## 在另一台 Windows 电脑上安装
 
-安装 Python 3.12 x64、Git for Windows 和 GitHub CLI。使用有权访问此私有仓库的账号，在新终端执行下面的命令，登录时按浏览器提示授权。
+安装 Python 3.12 x64。可直接解压 [最新发行包](https://github.com/lxt20070420/FrameLive/releases/latest) 并双击 `start.bat`。如需用 Git 更新，请安装 Git for Windows 后在新终端运行以下命令。
 
 ```powershell
-gh auth login --hostname github.com --git-protocol https --web
-gh repo clone lxt20070420/FrameLive
+git clone https://github.com/lxt20070420/FrameLive.git
 Set-Location FrameLive
 .\start.bat
 ```
@@ -21,7 +26,7 @@ Set-Location FrameLive
 
 ## 更新与环境
 
-停止识别，打开面板顶部的「更新与环境」。可按需开启启动时自动拉取。
+公开仓库的 Git 副本请在退出面板后运行 `git pull --ff-only`。ZIP 用户请下载新版本并导入旧文件。面板内的 GitHub 同步功能目前仅支持私有仓库，需安装并登录 GitHub CLI。以下为私有仓库的操作说明。
 
 - **检查更新** 获取远端版本和提交差异，不改变工作区。
 - **拉取更新** 只允许 main 分支快进。拉取后点击「重启面板」。存在本地改动或分支分叉时请先在 Git 中处理，程序不会强制覆盖。

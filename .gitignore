@@ -20,14 +20,17 @@ dist/
 *.pfx
 settings*.json
 gpu-compat.json
-profiles/
-profiles-mac/
+/profiles/*
+!/profiles/.gitkeep
+/profiles-mac/*
+!/profiles-mac/.gitkeep
 recordings/
 benchmark*.json
 .framelive/
 
 # Personal model library and local presets
-models/
+/models/*
+!/models/.gitkeep
 mac-presets/
 *.onnx
 *.onnx.data

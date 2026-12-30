@@ -1,9 +1,53 @@
 """Shared model list and per-file class editor."""
+from pathlib import Path
+import shutil
 from PySide6.QtCore import QSignalBlocker,Qt,QModelIndex,Signal
 from PySide6.QtWidgets import (QDialog,QLabel,QVBoxLayout,QHBoxLayout,
     QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QWidget,
-    QListWidget,QListWidgetItem)
+    QListWidget,QListWidgetItem,QFileDialog,QMessageBox)
+import model_catalog as catalog
+from library_files import create_file, open_folder
 from model_catalog import Selection
+
+
+def import_model(source):
+    if source.suffix.lower() != '.onnx' or not source.is_file():
+        raise ValueError('请选择单个 ONNX 模型文件。')
+    target = catalog.MODELS/source.name
+    existing = target.is_file() and target.samefile(source)
+    if not existing:
+        with source.open('rb') as stream:
+            create_file(target, lambda out: shutil.copyfileobj(stream, out, 1024*1024))
+    try:
+        catalog.inspect_model(target, catalog.file_stamp(target))
+    except Exception as exc:
+        if not existing:
+            target.unlink(missing_ok=True)
+        raise ValueError(f'无法读取模型，请选择受支持的单文件 ONNX 模型。\n{str(exc)[:240]}') from exc
+    return target.name
+
+
+def model_actions(parent, select):
+    row = QHBoxLayout()
+    add = QPushButton('导入模型')
+    folder = QPushButton('打开模型文件夹')
+    row.addWidget(add)
+    row.addWidget(folder)
+
+    def choose():
+        path, _ = QFileDialog.getOpenFileName(parent, '导入模型', '', 'ONNX 模型 (*.onnx *.ONNX)')
+        if not path:
+            return
+        try:
+            name = import_model(Path(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(parent, '导入模型失败', str(exc))
+            return
+        select(name)
+
+    add.clicked.connect(choose)
+    folder.clicked.connect(lambda: open_folder(parent, catalog.MODELS))
+    return row, add
 
 
 def populate(box,files,errors,selected):

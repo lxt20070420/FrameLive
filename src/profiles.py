@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
+from library_files import create_file, open_folder
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QDialog, QFileDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
                                QMessageBox, QPushButton, QInputDialog)
 
 
@@ -28,6 +30,36 @@ def profile_path(folder,name):
     return folder/(name+'.json')
 
 
+def read_profile(path):
+    try:
+        data = json.loads(path.read_text('utf-8-sig'))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('无法读取配置，请选择 UTF-8 编码的 FrameLive JSON 文件。') from exc
+    if (not isinstance(data, dict) or not isinstance(data.get('game'), str)
+            or any(type(data.get(k)) is not int for k in ('inputWidth','conf','headConf'))
+            or type(data.get('headSize',90)) is not int):
+        raise ValueError('配置格式不正确，请选择 FrameLive 保存的方案或工作区。')
+    return dict(data, profileName=path.stem)
+
+
+def import_profile(source, folder):
+    if source.suffix.lower() != '.json' or not source.is_file():
+        raise ValueError('请选择 JSON 配置文件。')
+    data = read_profile(source)
+    for key in ('modelFile','source','video','windowName','cardName','videoName','format'):
+        if key in data and not isinstance(data[key], str):
+            raise ValueError(f'配置字段 {key} 必须是文本。')
+    if any(not 0 <= data.get(k,90) <= 100 for k in ('conf','headConf','headSize')):
+        raise ValueError('配置中的百分比超出范围。')
+    path = profile_path(folder, source.stem)
+    if path.is_file() and path.samefile(source):
+        return path
+    data['profileName'] = path.stem
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode('utf8')
+    create_file(path, lambda out: out.write(payload))
+    return path
+
+
 class Profiles(QDialog):
     def __init__(self,parent,folder,current):
         super().__init__(parent)
@@ -45,9 +77,18 @@ class Profiles(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel('工作区来源  ·  '+str(current.get('profileName','未命名'))))
         layout.addWidget(QLabel('日常调整自动保存到工作区。只有「覆盖」会修改已保存的方案。'))
+        imports = QHBoxLayout()
+        layout.addLayout(imports)
+        add = QPushButton('导入配置')
+        add.clicked.connect(lambda: self.invoke(self.choose_profile))
+        imports.addWidget(add)
+        folder_button = QPushButton('打开配置文件夹')
+        folder_button.clicked.connect(lambda: open_folder(self, self.folder))
+        imports.addWidget(folder_button)
         self.items = QListWidget()
         layout.addWidget(self.items)
         self.info = QLabel()
+        self.info.setTextFormat(Qt.PlainText)
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         row = QHBoxLayout()
@@ -74,18 +115,20 @@ class Profiles(QDialog):
         if names:
             self.items.setCurrentRow(names.index(selected) if selected in names else 0)
         else:
-            self.info.setText('点击「另存为」保存当前参数。')
+            self.info.setText('点击「导入配置」添加已有方案，或点「另存为」保存当前参数。')
 
     def path(self):
         return profile_path(self.folder,self.items.currentItem().text() if self.items.currentItem() else '')
 
     def read(self):
-        data = json.loads(self.path().read_text('utf8'))
-        if (not isinstance(data,dict) or not isinstance(data.get('game'),str)
-                or any(type(data.get(k)) is not int for k in ('inputWidth','conf','headConf'))
-                or type(data.get('headSize',90)) is not int):
-            raise ValueError('配置格式不正确。')
-        return dict(data,profileName=self.path().stem)
+        return read_profile(self.path())
+
+    def choose_profile(self):
+        name, _ = QFileDialog.getOpenFileName(self, '导入配置', '', 'FrameLive 配置 (*.json *.JSON)')
+        if name:
+            path = import_profile(Path(name), self.folder)
+            self.refresh(path.stem)
+            self.info.setText('已导入，点击「应用」载入工作区。\n'+self.info.text())
 
     def details(self,name):
         if name:

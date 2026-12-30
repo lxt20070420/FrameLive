@@ -173,6 +173,8 @@ class MacPanel(QWidget):
         actions.addWidget(self.rescan)
         actions.addWidget(self.classes)
         stack.addLayout(actions)
+        imports,_=model_panel.model_actions(self,self.select_imported_model)
+        stack.addLayout(imports)
         stack.addWidget(self.class_info)
         self.mode = QComboBox()
         for text,key in [('采集卡 / 摄像头','card'),('窗口捕获','window'),('本地录像','video')]:
@@ -236,6 +238,12 @@ class MacPanel(QWidget):
         self.show_model()
         if errors:
             self.status.setText(f'{len(errors)} 个模型不可用，悬停查看原因。')
+
+    def select_imported_model(self,name):
+        self.scan_models(name)
+        if self.choice:
+            self.save()
+            self.status.setText('已导入模型 · '+name)
 
     def show_model(self):
         spec=self.library.get(self.model.currentData())

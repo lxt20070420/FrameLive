@@ -404,6 +404,8 @@ class Panel(QWidget):
         self.model=combo()
         model_panel.populate(self.model,self.library,self.model_errors,self.requested_file)
         v.addWidget(self.model)
+        actions,self.import_button=model_panel.model_actions(self,self.select_imported_model)
+        v.addLayout(actions)
         self.model.currentIndexChanged.connect(self.switch_model)
         self.fixed_hint=label('','saved',True)
         self.fixed_hint.setToolTip('预览固定取中心 640×640 原图。仅模型输入按需缩放，非正方形输入等比补灰边。')
@@ -719,7 +721,13 @@ class Panel(QWidget):
         self.deleteLater()
 
     def refresh_models(self):
-        current=model_key(rt.state) or self.requested_file
+        self.scan_models(model_key(rt.state) or self.requested_file)
+
+    def select_imported_model(self,name):
+        self.requested_file=name
+        self.scan_models(name)
+
+    def scan_models(self,current):
         self.library,self.model_errors=catalog.scan()
         model_panel.populate(self.model,self.library,self.model_errors,current)
         count=len(self.library)-int(catalog.DUAL in self.library)
@@ -859,6 +867,7 @@ class Panel(QWidget):
         self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
         self.rescan.setEnabled(idle and not live and self.model.isEnabled())
+        self.import_button.setEnabled(self.rescan.isEnabled())
         self.class_button.setEnabled(idle and not live and bool(choice) and s['ready'])
         self.fixed_hint.setText(model_panel.crop_hint(choice.spec) if choice else '固定中心 640×640')
         self.classes_text.setText(model_panel.summary(choice))
