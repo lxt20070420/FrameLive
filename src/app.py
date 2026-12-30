@@ -27,12 +27,10 @@ from serial_check import SerialCheck
 import maintenance
 from update_panel import Updates
 
-IS_MAC=realtime.IS_MAC
-if IS_MAC:
-    import mac_ui
-    from mac_desktop import virtual_key
+import mac_ui
+from mac_desktop import virtual_key
 
-DEVICE,PORT,WINDOW=('macDevice','macPort','macWindow') if IS_MAC else ('device','port','window')
+DEVICE,PORT,WINDOW=('macDevice','macPort','macWindow')
 FILE=catalog.ROOT/'settings.json'
 RECORDINGS=FILE.parent/'recordings'
 
@@ -42,10 +40,10 @@ def model_key(state):
 
 
 STYLES="""
-QWidget { color:#e4edf7; font:14px 'Microsoft YaHei UI'; }
-QLabel#brand { font:700 23px 'Segoe UI'; color:#f8fbff; }
+QWidget { color:#e4edf7; font:14px 'PingFang SC'; }
+QLabel#brand { font:700 23px 'Helvetica Neue'; color:#f8fbff; }
 QLabel#title { font-size:15px; font-weight:600; }
-QLabel#value {font:600 23px 'Segoe UI';color:#eef6ff;}
+QLabel#value {font:600 23px 'Helvetica Neue';color:#eef6ff;}
 QLabel#saved {color:#73dec6; font-size:13px;}
 QPushButton, QComboBox { background:#253244; border:1px solid #344356; border-radius:7px; padding:8px 11px; }
 QPushButton:hover, QComboBox:hover { background:#304259; border-color:#567089; }
@@ -147,7 +145,7 @@ class Panel(QWidget):
         self.setWindowIcon(icon())
         self.setAcceptDrops(True)
         self.cfg=read_config() if config is None else config
-        self.cfg.setdefault('profileName','win瓦罗兰特')
+        self.cfg.setdefault('profileName','mac瓦罗兰特')
         self.tuning=tracking.settings(self.cfg.get('tracking'))
         self.binding=False
         self.closing=False
@@ -161,10 +159,7 @@ class Panel(QWidget):
         self.restore()
         self.last_metrics={}
         self.build()
-        styles=STYLES
-        if IS_MAC:
-            styles=styles.replace('Microsoft YaHei UI','PingFang SC').replace('Segoe UI','Helvetica Neue')
-        self.setStyleSheet(styles)
+        self.setStyleSheet(STYLES)
         self.setMinimumSize(920,630)
         screen=QApplication.primaryScreen().availableGeometry()
         self.resize(min(screen.width()-36,number(self.cfg.get('width'),1176,920,5000)),
@@ -276,7 +271,7 @@ class Panel(QWidget):
         self.run.setObjectName('run')
         self.run.setEnabled(False)
         right.addWidget(self.run)
-        self.paste_key='⌘ + V' if IS_MAC else 'Ctrl + V'
+        self.paste_key='⌘ + V'
         self.footer=label(f'F12  截图或停止识别     ·     {self.paste_key}  粘贴图片','small')
         outer.addWidget(self.footer)
 
@@ -381,7 +376,7 @@ class Panel(QWidget):
         fmt=self.format.currentText()+' · '+self.rate.currentText()
         self.cards[0].fill([self.model.currentText(),s['resolution'] if s['ready'] else '—',
             ' · '.join(filter(None,(s.get('backend'),s['precision']))) or '—',
-            self.preprocess.currentText().split('·')[-1].strip() if s.get('cuda_available') else 'CPU / OpenCV',self.source.currentText(),
+            'CPU / OpenCV',self.source.currentText(),
             self.target.currentText(),fmt if card else '窗口尺寸',
             '固定中心 640×640'])
         self.cards[1].fill([self.controls[k].field.text() for k in ('conf','headConf','headSize','dx','dy','ms')]+[
@@ -415,6 +410,8 @@ class Panel(QWidget):
         self.model=combo()
         model_panel.populate(self.model,self.library,self.model_errors,self.requested_file)
         v.addWidget(self.model)
+        actions,self.import_button=model_panel.model_actions(self,self.select_imported_model)
+        v.addLayout(actions)
         self.model.currentIndexChanged.connect(self.switch_model)
         self.fixed_hint=label('','saved',True)
         self.fixed_hint.setToolTip('预览固定取中心 640×640 原图。仅模型输入按需缩放，非正方形输入等比补灰边。')
@@ -423,15 +420,11 @@ class Panel(QWidget):
         v.addWidget(self.classes_text)
         self.engine=label('加载中…','small',True)
         v.addWidget(self.engine)
-        self.preprocess=combo([('预处理  ·  自动优化','auto'),('预处理  ·  GPU / CUDA','cuda'),
-                               ('预处理  ·  CPU / OpenCV','cpu')],self.cfg.get('preprocess','auto'))
-        self.preprocess.currentIndexChanged.connect(self.configure)
-        v.addWidget(self.preprocess)
         self.cpu_hint=label('预处理  ·  CPU / OpenCV','small',True)
         v.addWidget(self.cpu_hint)
         v.addWidget(label('画面来源','section'))
         sources=[('窗口捕获','window'),('采集卡直连','card')]
-        if IS_MAC:sources.append(('本地录像','video'))
+        sources.append(('本地录像','video'))
         self.source=combo(sources,self.cfg.get('source'))
         v.addWidget(self.source)
         self.source.currentIndexChanged.connect(self.change_source)
@@ -452,15 +445,13 @@ class Panel(QWidget):
         formats.setStretch(1,2)
         self.capture_format=combo([('采集格式  ·  自动','auto'),('采集格式  ·  MJPEG','MJPG'),
                                    ('采集格式  ·  NV12','NV12')],self.cfg.get('captureFormat'))
-        if IS_MAC:mac_ui.restore_formats(self)
-        else:self.capture_format.setToolTip('自动模式在请求超过 120 FPS 时优先使用 MJPEG。实际帧率请看「采集帧率」。')
+        mac_ui.restore_formats(self)
         self.capture_format.currentIndexChanged.connect(self.configure)
         v.addWidget(self.capture_format)
         self.tip=label('','small',True)
         v.addWidget(self.tip)
-        if IS_MAC:
-            self.measure=button('三模型离线测速',lambda:mac_ui.measure(self))
-            v.addWidget(self.measure)
+        self.measure=button('三模型离线测速',lambda:mac_ui.measure(self))
+        v.addWidget(self.measure)
         v.addStretch()
 
 
@@ -673,9 +664,8 @@ class Panel(QWidget):
         self.update_controls()
 
     def refresh_source(self):
-        if IS_MAC:
-            if self.source.currentData()=='video':mac_ui.select_video(self)
-            elif not mac_ui.permission(self):return
+        if self.source.currentData()=='video':mac_ui.select_video(self)
+        elif not mac_ui.permission(self):return
         self.refresh()
         self.configure()
         self.update_controls()
@@ -690,10 +680,8 @@ class Panel(QWidget):
         self.format.setVisible(card)
         self.rate.setVisible(card)
         self.capture_format.setVisible(card)
-        self.tip.setText('自动格式在超过 120 FPS 时优先使用 MJPEG。实际速度请看「采集帧率」。' if card else
+        self.tip.setText('悬停设备查看可用档位。首次使用请刷新并允许相机访问。' if card else
                          '切回主屏上的目标窗口可查看悬浮框。窗口变化后可刷新列表。')
-        if IS_MAC and card:
-            self.tip.setText('悬停设备查看可用档位。首次使用请刷新并允许相机访问。')
         if self.view.video:
             self.source_title.setText('本地录像')
             self.refresh_btn.setText('选择录像…')
@@ -713,7 +701,7 @@ class Panel(QWidget):
                     for key,(idx,name) in realtime.devices().items():
                         self.target.addItem(f'{name}  ·  {idx}',key)
                     index=self.target.findData(self.cfg.get(DEVICE))
-                    if IS_MAC and index<1 and not self.cfg.get(DEVICE):
+                    if index<1 and not self.cfg.get(DEVICE):
                         matches=[i for i in range(1,self.target.count()) if self.target.itemText(i).rsplit('  ·  ',1)[0]==self.cfg.get('cardName')]
                         if len(matches)==1:index=matches[0]
                     if self.target.count()==1:self.tip.setText('没有发现视频设备，请检查连接后刷新。')
@@ -721,7 +709,7 @@ class Panel(QWidget):
                     windows=realtime.windows()
                     title=self.cfg.get(WINDOW)
                     for hwnd,name in windows.items():
-                        if IS_MAC or int(hwnd)!=int(self.winId()):self.target.addItem(name,hwnd)
+                        self.target.addItem(name,hwnd)
                     index=self.target.findData(old) if old and windows.get(old)==title else -1
                     if index<1 and title and list(windows.values()).count(title)==1:
                         index=self.target.findText(title)
@@ -729,15 +717,15 @@ class Panel(QWidget):
             except Exception as exc:
                 self.tip.setText(f'刷新失败 · {exc}')
         self.target.setToolTip(self.target.currentText())
-        if IS_MAC and self.source.currentData()=='card':mac_ui.camera_options(self)
+        if self.source.currentData()=='card':mac_ui.camera_options(self)
 
     def select_target(self):
         if self.source.currentData()=='card':
             self.cfg[DEVICE]=self.target.currentData()
-            if IS_MAC:self.cfg.pop('cardName',None)
+            self.cfg.pop('cardName',None)
         else:self.cfg[WINDOW]=self.target.currentText() if self.target.currentData() else ''
         self.target.setToolTip(self.target.currentText())
-        if IS_MAC and self.source.currentData()=='card':mac_ui.camera_options(self)
+        if self.source.currentData()=='card':mac_ui.camera_options(self)
         self.configure()
 
     def manage_profiles(self):
@@ -775,7 +763,13 @@ class Panel(QWidget):
         self.deleteLater()
 
     def refresh_models(self):
-        current=model_key(rt.state) or self.requested_file
+        self.scan_models(model_key(rt.state) or self.requested_file)
+
+    def select_imported_model(self,name):
+        self.requested_file=name
+        self.scan_models(name)
+
+    def scan_models(self,current):
         self.library,self.model_errors=catalog.scan()
         model_panel.populate(self.model,self.library,self.model_errors,current)
         count=len(self.library)-int(catalog.DUAL in self.library)
@@ -820,7 +814,6 @@ class Panel(QWidget):
                                            **{k:w.value() for k,w in self.fields.items()}))
         self.curve.set_params(self.tuning,self.speed.currentData(),rt.state['aimRadius'])
         self.refresh_pages()
-        rt.state['preprocess']=self.preprocess.currentData()
         obj=rt.stream
         if obj and obj.link and obj.link.radius!=rt.state['aimRadius']:
             obj.link.radius=rt.state['aimRadius']
@@ -839,7 +832,7 @@ class Panel(QWidget):
             if not isinstance(self.cfg.get('modelClasses'),dict):self.cfg['modelClasses']={}
             self.cfg['modelClasses'][choice.spec.file]=choice.record()
         self.cfg.update(game=rt.state['game'],source=self.source.currentData(),mode=self.mode.currentData(),
-                        preprocess=self.preprocess.currentData(),inputWidth=rt.state['inputWidth'],
+                        inputWidth=rt.state['inputWidth'],
                         redSize=rt.state['redSize'],red640=rt.state['redSize']==640,focusCrop=False,
                         cardReference=self.reference.currentData(),followSpeed=self.speed.currentData(),tracking=self.tuning,
                         hostButton=self.hotkey.currentData(),automatic=self.automatic.isChecked(),
@@ -875,7 +868,7 @@ class Panel(QWidget):
                 self.finish_binding()
             if e.type()==QEvent.KeyPress:
                 if e.isAutoRepeat():return True
-                code=virtual_key(e.nativeVirtualKey()) if IS_MAC else e.nativeVirtualKey()
+                code=virtual_key(e.nativeVirtualKey())
                 if e.key()==Qt.Key_Escape:self.finish_binding()
                 elif code and code<255 and code!=123:
                     name=QKeySequence(e.key()).toString() or f'VK {code}'
@@ -911,27 +904,20 @@ class Panel(QWidget):
                                  (not remote and s['track']['key']['code']==1))
         needs_port=serial or remote
         idle=not (s['busy'] or s['pending'])
-        if IS_MAC:self.measure.setEnabled(idle and not live and not self.view.recorder)
+        self.measure.setEnabled(idle and not live and not self.view.recorder)
         self.updates.setEnabled(idle and not live)
-        self.updates.setToolTip(('获取更新、修复依赖和管理权限' if IS_MAC else '获取更新、安装依赖和驱动') if idle else '请先停止识别或等待任务完成')
+        self.updates.setToolTip('获取更新、修复依赖和管理权限' if idle else '请先停止识别或等待任务完成')
         self.model.setEnabled(idle and (s['ready'] or s.get('model_failed',False)))
         self.profiles.setEnabled(idle and not live and not self.view.recorder and self.model.isEnabled())
         choice=s.get('selection')
         self.rescan.setEnabled(idle and not live and self.model.isEnabled())
+        self.import_button.setEnabled(self.rescan.isEnabled())
         self.class_button.setEnabled(idle and not live and bool(choice) and s['ready'])
         self.fixed_hint.setText(model_panel.crop_hint(choice.spec) if choice else '固定中心 640×640')
         self.classes_text.setText(model_panel.summary(choice))
         desc=choice.spec.description if choice else '请添加 ONNX 文件后刷新目录'
         self.classes_text.setToolTip(desc)
         self.model.setToolTip(desc)
-        fixed_cpu=IS_MAC or (s['ready'] and not s.get('cuda_available',False))
-        self.preprocess.setVisible(not fixed_cpu)
-        self.cpu_hint.setVisible(fixed_cpu)
-        self.cpu_hint.setText(s.get('gpu_warning') or '预处理  ·  CPU / OpenCV')
-        self.preprocess.setEnabled(idle and s.get('cuda_available',False))
-        self.preprocess.setToolTip(s.get('gpu_warning') or (
-            '自动模式对窗口和采集卡的 640×640 中心区域优先使用 CUDA 缩放。\n各模式均保留 GPU 推理。'
-            if s.get('cuda_available') else '当前使用 OpenCV 预处理。CUDA 预处理需要 TensorRT 和 NVRTC。'))
         for w in (self.source,self.target,self.format,self.rate,self.capture_format,self.refresh_btn):w.setEnabled(not live)
         for w in (self.port,self.scan,self.baud,self.port_title):
             w.setVisible(needs_port)
@@ -1059,7 +1045,7 @@ class Panel(QWidget):
             rt.stop_live()
             return
         if not self.target.currentData():return
-        if IS_MAC and not mac_ui.permission(self):return
+        if not mac_ui.permission(self):return
         card=None
         handle=None
         if self.source.currentData()=='card':
@@ -1100,7 +1086,7 @@ class Panel(QWidget):
                 self.save()
         self.update_controls()
         self.engine.setText(' · '.join(filter(None,(s['model'],s['resolution'],s.get('backend'),s['precision']))))
-        self.engine.setToolTip(s.get('gpu_warning') or ('CUDA Graph 已启用' if s.get('graph') else '常规推理'))
+        self.engine.setToolTip(s.get('backend',''))
         is_live=s['live']
         self.indicator.setText(('识别中' if self.isActiveWindow() else '后台识别中') if is_live else
                                '处理中' if s['busy'] else '已就绪' if s['ready'] else '未就绪')
@@ -1154,9 +1140,8 @@ class Panel(QWidget):
                                  f'黄色指针模拟  ·  按住 {key} 显示' if mode=='preview' else
                                  f'MAKCU  ·  {self.port.currentData() or "请在输出中选择串口"}  ·  {key}' if mode=='serial'
                                  else 'UDP  ·  127.0.0.1:47831' if self.udp.isChecked() else '仅显示检测结果')
-            accel='CUDA Graph 已启用    ·    ' if s.get('graph') else ''
             self.footer.setText('5 秒后截取主屏，请切回目标窗口' if s['pending'] else
-                                accel+f'F12  截图或停止识别     ·     {self.paste_key}  粘贴图片     ·     关闭面板退出程序')
+                                f'F12  截图或停止识别     ·     {self.paste_key}  粘贴图片     ·     关闭面板退出程序')
 
     def tick(self):
         rt.tick()
@@ -1238,10 +1223,9 @@ def main():
     app=QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setApplicationName('FrameLive')
-    if IS_MAC:
-        import mac_media
-        mac_ui.migrate(FILE.parent)
-        mac_media.install(app)
+    import mac_media
+    mac_ui.migrate(FILE.parent)
+    mac_media.install(app)
     app.panel=Panel()
     rt.initialize(app)
     app.aboutToQuit.connect(rt.shutdown)

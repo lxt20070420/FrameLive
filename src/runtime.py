@@ -1,12 +1,12 @@
-import os,ctypes,threading,time,io,queue,math
+import threading,time,io,queue,math
 from PIL import Image,ImageDraw,ImageOps,ImageFont
 from functools import lru_cache
-from model_catalog import Selection,load_selection,disable_cuda
+from model_catalog import Selection,load_selection
 from PySide6.QtWidgets import QApplication,QWidget
 from PySide6.QtGui import QPainter,QColor,QPen
 from PySide6.QtCore import Qt,QTimer,QRectF,Signal
 from detector import (COLORS, WIDTH, HEIGHT, counts, detect, native_region, Box, is_head,
-                      CudaContextError, visible_boxes, target_point)
+                      visible_boxes, target_point)
 import realtime
 from PySide6.QtGui import QPolygonF
 from PySide6.QtCore import QPointF
@@ -22,7 +22,7 @@ state.update(live=False,fps=0,infer=0,latency=0,layer='未启动')
 state.update(model='',resolution=f'{WIDTH}×{HEIGHT}',inputWidth=WIDTH,redSize=0,selection=None,hasTargets=False)
 state.update(offset=(0,0),draw=None,precision='')
 state.update(track=dict(enabled=False,key={'kind':'key','code':118,'name':'F7'},status='未启用',mode='marks'))
-state.update(game='valorant',hasHeads=True,udp=True,udpStatus='',preprocess='auto')
+state.update(game='valorant',hasHeads=True,udp=True,udpStatus='')
 state['aimRadius']=secondary.DEFAULT_RADIUS
 closing=threading.Event()
 trace_lock=threading.Lock()
@@ -34,7 +34,7 @@ def note(message):
 
 @lru_cache(maxsize=1)
 def label_font():
-    try:return ImageFont.truetype('/System/Library/Fonts/PingFang.ttc' if realtime.IS_MAC else 'msyh.ttc',14)
+    try:return ImageFont.truetype('/System/Library/Fonts/PingFang.ttc',14)
     except OSError:return ImageFont.load_default(size=14)
 
 
@@ -53,12 +53,6 @@ def annotate(img,boxes):
         draw.text((x+5,y+1),label,fill=COLORS[kind],font=label_font())
     for l,t,r,b,_,kind in boxes:
         draw.rectangle((l,t,r,b),outline=COLORS[kind],width=1 if min(r-l,b-t)<12 else 2)
-
-def model_details(model):
-    session=model.session
-    return dict(graph=bool(getattr(getattr(session,'graph',None),'value',None)),
-                cuda_available=getattr(session,'preprocessor',None) is not None,
-                gpu_warning=model.warning or getattr(session,'gpu_warning',''))
 
 def draw_class_labels(p,boxes,w,h,scale=1):
     if not boxes or not hasattr(boxes[0].kind,'caption'):
@@ -83,45 +77,18 @@ def draw_class_labels(p,boxes,w,h,scale=1):
 
 def worker(on_result=None):
     global png,original,stream
-    try:
-        idx=int(os.environ.get('FRAME_GPU','0'))
-    except ValueError:
-        state.update(status='FRAME_GPU 必须为整数')
-        return
     model=None
     def activate(choice):
         nonlocal model
         if choice is None:raise ValueError('请刷新目录并选择可用的 ONNX 模型')
-        loaded=load_selection(choice,idx,model,state.get('selection'))
+        loaded=load_selection(choice,0,model,state.get('selection'))
         model=loaded
         state.update(ready=True,model_failed=False,resolution='×'.join(map(str,model.size)),
                      model=model.name,precision=model.precision,backend=model.backend,
-                     status=model.name+' 已就绪',draw=None,fps=0,**choice.fields(),**model_details(model))
-
-    def recover(choice,exc):
-        nonlocal model
-        # The stream has already released capture, UDP and serial resources.
-        # Never replay the failed frame or restart a live output automatically.
-        model=None
-        state.update(ready=False,live=False,busy=True,graph=False,cuda_available=False,
-                     backend='',precision='',gpu_warning=str(exc),status='CUDA 715 · 正在切换到 DirectML…')
-        note(f'{choice.spec.file} · {exc}')
-        try:
-            try:
-                disable_cuda(choice.spec)
-            except OSError as error:
-                note(f'兼容设置未保存 · {error}')
-            activate(choice)
-            state['status']='CUDA 715 · 已切换到 DirectML，识别已暂停'
-        except Exception as error:
-            state.update(model_failed=True,ready=False,hasHeads=False,hasTargets=False,
-                         status=f'CUDA 715 · DirectML 加载失败，请重启面板 · {error}')
+                     status=model.name+' 已就绪',draw=None,fps=0,**choice.fields())
 
     try:
         activate(state.get('selection'))
-    except CudaContextError as e:
-        recover(state['selection'],e)
-        state['busy']=False
     except Exception as e:
         state.update(model_failed=True,ready=False,hasHeads=False,hasTargets=False,
                      status='模型启动失败，请切换模型 · '+str(e))
@@ -132,8 +99,6 @@ def worker(on_result=None):
         if isinstance(data,Selection):
             try:
                 activate(data)
-            except CudaContextError as exc:
-                recover(data,exc)
             except Exception as exc:
                 state['status']=('切换失败，保留原模型 · ' if model else '模型加载失败 · ')+str(exc)
             finally:
@@ -146,15 +111,11 @@ def worker(on_result=None):
             error=''
             try:
                 if not data.stop.is_set():data.run(model,state,None if data.card or data.video else on_result)
-            except CudaContextError as e:
-                recover(state['selection'],e)
-                error=state['status']
             except Exception as e:error='实时识别失败 · '+str(e)
             finally:
                 data.stop.set()
                 with lock:
                     stream=None
-                    if model is not None:state.update(model_details(model))
                     state['udpStatus']=''
                     state.update(live=False,busy=False,fps=0,infer=0,latency=0,draw=None,layer='已停止',status=error or '实时识别已停止')
                 note(state['status'])
@@ -187,8 +148,6 @@ def worker(on_result=None):
                 result=counts(boxes)
                 state.update(version=state['version']+1,status=f'{label} · {time.strftime("%H:%M:%S")} · {result} · {elapsed} ms · {img.width} × {img.height}')
             note(label+' · '+result+' · 面板已更新')
-        except CudaContextError as e:
-            recover(state['selection'],e)
         except Exception as e:
             state.update(status='处理失败 · '+str(e));note(state['status'])
         finally:state['busy']=False
@@ -233,7 +192,7 @@ class Overlay(QWidget):
         if not self.isVisible():self.show()
         # Qt rounds widget coordinates at fractional DPI. Correct for the actual
         # physical origin instead of scaling the detections to a rounded size.
-        origin=rect[:2] if realtime.IS_MAC else realtime.client_origin(int(self.winId())) or rect[:2]
+        origin=rect[:2]
         self.shift=(rect[0]-origin[0]+offset[0],rect[1]-origin[1]+offset[1])
         self.update()
     def paintEvent(self,event):
@@ -419,24 +378,15 @@ def tick():
     update_marks(render())
 
 def single_instance():
-    if realtime.IS_MAC:
-        import fcntl
-        from maintenance import LOCAL
-        LOCAL.mkdir(exist_ok=True)
-        guard=(LOCAL/'panel.lock').open('a+b')
-        try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            guard.close()
-            return None
-        return guard
-    from ctypes import wintypes
-    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
-    kernel.CreateMutexW.restype=wintypes.HANDLE
-    handle=kernel.CreateMutexW(None,False,'Local\\FrameLivePanel')
-    if ctypes.get_last_error()==183:
-        ctypes.WinDLL('user32').MessageBoxW(None,'Frame Live 已经在运行。请使用已打开的面板，不要重复启动。','Frame Live',0x40)
+    import fcntl
+    from maintenance import LOCAL
+    LOCAL.mkdir(exist_ok=True)
+    guard=(LOCAL/'panel.lock').open('a+b')
+    try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        guard.close()
         return None
-    return handle
+    return guard
 
 
 def initialize(application):

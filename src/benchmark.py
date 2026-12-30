@@ -1,10 +1,8 @@
 """Offline, batch-one, fixed 640x640 centre crop. No camera, display, serial or UDP."""
 import argparse
 import json
-import os
 import platform
 import subprocess
-import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -37,10 +35,9 @@ def samples(video):
     return frames
 
 
-def hardware(index):
+def hardware():
     try:
-        cmd = (['sysctl','-n','machdep.cpu.brand_string'] if sys.platform=='darwin' else
-               ['nvidia-smi','-i',str(index),'--query-gpu=name','--format=csv,noheader'])
+        cmd = ['sysctl','-n','machdep.cpu.brand_string']
         return subprocess.check_output(cmd,timeout=4,text=True).strip()
     except (OSError,subprocess.SubprocessError):
         return platform.machine()
@@ -48,8 +45,7 @@ def hardware(index):
 
 def run(video=None, progress=print, rounds=3, iterations=240, warmup=40):
     frames = samples(video)
-    index = int(os.getenv('FRAME_GPU','0'))
-    report = dict(system=platform.system(), device=hardware(index),
+    report = dict(system=platform.system(), device=hardware(),
                   source='video' if video else 'synthetic', wh=list(frames[0].shape[1::-1]),
                   samples=len(frames), warmup=warmup, rounds=rounds, frames_per_round=iterations,
                   measured='fixed 640x640 center crop + resize/pad + preprocess + inference + decode/NMS', models=[])
@@ -58,12 +54,11 @@ def run(video=None, progress=print, rounds=3, iterations=240, warmup=40):
     rates = {n:[] for n in RED_SIZES}
 
     def process(model,i):
-        return detect(model,frames[i%len(frames)],.35,head_threshold=.35,head_size=90,
-                      cuda_preprocess=True)
+        return detect(model,frames[i%len(frames)],.35,head_threshold=.35,head_size=90)
 
     for n in RED_SIZES:
         progress(f'加载并预热 {n} × {n} …')
-        models[n] = load_red(index,n)
+        models[n] = load_red(0,n)
         for i in range(warmup):
             process(models[n],i)
     for r in range(rounds):
@@ -80,13 +75,12 @@ def run(video=None, progress=print, rounds=3, iterations=240, warmup=40):
             rates[n].append(iterations/(perf_counter()-begin))
     for n,model in models.items():
         report['models'].append(dict(size=n,backend=model.backend,
-            cuda_preprocess=getattr(model.session,'preprocessor',None) is not None,
             fps=round(float(np.median(rates[n])),2),
             rounds_fps=[round(x,2) for x in rates[n]],
             p50_ms=round(float(np.percentile(times[n],50)),3),
             p95_ms=round(float(np.percentile(times[n],95)),3)))
     report['models'].sort(key=lambda m:m['fps'],reverse=True)
-    dest = ROOT/('benchmark-mac.json' if sys.platform=='darwin' else 'benchmark-win.json')
+    dest = ROOT/'benchmark-mac.json'
     dest.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
     return report
 

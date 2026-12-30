@@ -2,50 +2,14 @@
 from ast import literal_eval
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
-import hashlib
-import json
-import os
-import sys
-import tempfile
 import onnxruntime as ort
 
-from detector import (ROOT, MODELS, RED_SIZES, RED_NAMES, RED_PATH, red_path, Detector, CudaContextError,
-                      BODY, HEAD, HEAD_VIEW, ITEM, CENTER_SIZE, ClassLabel, _load_gpu, _apple_session)
+from detector import (ROOT, MODELS, RED_SIZES, RED_NAMES, RED_PATH, red_path, Detector,
+                      BODY, HEAD, HEAD_VIEW, ITEM, CENTER_SIZE, ClassLabel, _apple_session)
 
 DUAL = '@dual416'
 PRIMARY = '7-wa-v26s-416x.onnx'
 AUXILIARY = 'head-640-fp16.onnx'
-COMPAT = ROOT/'gpu-compat.json'
-cuda_failed = False
-
-
-@lru_cache(maxsize=32)
-def fingerprint(path,stamp):
-    with path.open('rb') as source:
-        return hashlib.file_digest(source,'sha256').hexdigest()
-
-
-def compatibility():
-    try:
-        data=json.loads(COMPAT.read_text('utf8'))
-        return data if isinstance(data,dict) else {}
-    except (ValueError,OSError):
-        return {}
-
-
-def disable_cuda(spec):
-    # A 715 poisons this process. Only the affected weights are remembered
-    # across restarts. Replacing the ONNX file invalidates the preference.
-    global cuda_failed
-    cuda_failed=True
-    data=compatibility()
-    for part in spec.parts or (spec,):
-        path=MODELS/part.file
-        if file_stamp(path)==part.stamp:
-            data[part.file]=fingerprint(path,part.stamp)
-    with tempfile.NamedTemporaryFile('w',encoding='utf8',dir=COMPAT.parent,delete=False) as tmp:
-        json.dump(data,tmp,ensure_ascii=False,indent=2)
-    os.replace(tmp.name,COMPAT)
 
 
 @dataclass(frozen=True)
@@ -247,7 +211,7 @@ def load_selection(choice,index,previous=None,old=None):
     if spec.parts:
         a,b=spec.parts
         split=len(a.names)
-        if previous and old and old.spec==spec and not cuda_failed:
+        if previous and old and old.spec==spec:
             first,second=previous,previous.head_model
         else:
             first=load_selection(Selection(a,choice.rules[:split]),index)
@@ -258,26 +222,9 @@ def load_selection(choice,index,previous=None,old=None):
     path=MODELS/spec.file
     if file_stamp(path)!=spec.stamp:
         raise ValueError('文件已变化，请刷新模型目录')
-    if previous and old and old.spec==spec and not (cuda_failed and previous.backend=='TensorRT'):
+    if previous and old and old.spec==spec:
         return replace(previous,labels=labels)
-    w,h=spec.size
     args=dict(name=path.stem,labels=labels,packed=spec.packed,size=spec.size,
               fp32_weights=not path.stem.endswith('-fp16'),end2end=spec.end2end,fixed_center=True)
-    if sys.platform=='darwin':
-        session,backend=_apple_session(path,spec.size,spec.packed)
-        return Detector(session,backend=backend,**args)
-    saved=compatibility().get(spec.file)
-    safe=cuda_failed or (saved and saved==fingerprint(path,spec.stamp))
-    if not safe and os.getenv('FRAME_FP32')!='1' and os.getenv('FRAME_ENGINE','tensorrt').lower()!='directml':
-        try:
-            from trt_session import Session
-            shape=(1,h,w,3) if spec.packed else (1,3,h,w)
-            session=Session(path,index,shape,end2end=spec.end2end,classes=len(spec.names))
-            return Detector(session,backend='TensorRT',**args)
-        except CudaContextError:
-            raise
-        except Exception as exc:
-            print(f'{spec.file} TensorRT 不可用 · {exc}',flush=True)
-    model=_load_gpu(index,path,path.stem,spec.packed,size=spec.size,
-                    fp32_weights=args['fp32_weights'],labels=labels,end2end=spec.end2end)
-    return replace(model,fixed_center=True,warning='CUDA 715 兼容模式 · OpenCV 预处理，DirectML 显卡推理' if safe else '')
+    session,backend=_apple_session(path,spec.size,spec.packed)
+    return Detector(session,backend=backend,**args)

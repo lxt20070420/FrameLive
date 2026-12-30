@@ -26,9 +26,6 @@ BODY, HEAD, HEAD_VIEW, ITEM = 'Body', 'Head', 'HeadView', 'Item'
 CENTER_SIZE = 640
 
 
-class CudaContextError(RuntimeError):
-    """A failed CUDA process must not be reused, even with CPU preprocessing."""
-
 class ClassLabel(str):
     # Keep the six-field Box protocol while carrying each original class ID.
     def __new__(cls,role,index,name,priority=None,visible=True,offset=(0,0)):
@@ -87,7 +84,7 @@ class Detector:
     name: str
     labels: tuple[str, ...]
     packed: bool
-    backend: str = "DirectML"
+    backend: str = "CPU"
     size: tuple[int,int] = (WIDTH,HEIGHT)
     fp32_weights: bool = False
     end2end: bool = False
@@ -101,8 +98,6 @@ class Detector:
 
     @property
     def precision(self):
-        if not self.packed and self.backend=='TensorRT':
-            return 'FP16 混合'
         return 'FP16' if self.packed and not self.fp32_weights else 'FP32'
 
 
@@ -170,35 +165,6 @@ def load_game(game,index,input_width=WIDTH,*,red640=False,red_size=0):
     key=configured_file(cfg)
     if key not in files:raise ValueError(errors.get(key,f'找不到 {key}'))
     return load_selection(selection(files[key],cfg),index)
-
-
-def _load_gpu(index, path, name, packed, *, size, fp32_weights, labels, end2end):
-    if not path.is_file():
-        raise FileNotFoundError(f'缺少检测模型 {path.name}')
-    cfg = ort.SessionOptions()
-    cfg.enable_mem_pattern = False
-    cfg.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    with tempfile.TemporaryDirectory() as tmp:
-        cfg.enable_profiling = True
-        cfg.profile_file_prefix = str(Path(tmp) / 'verify')
-        session = ort.InferenceSession(str(path), cfg,
-            providers=[('DmlExecutionProvider', {'device_id': str(index)})])
-        session.disable_fallback()
-        inp = session.get_inputs()[0]
-        width,height=size
-        spec = (('rgb', [1, height, width, 3], 'tensor(uint8)') if packed else
-                ('images', [1, 3, height, width], 'tensor(float)'))
-        output_shape = session.get_outputs()[0].shape
-        valid = (len(output_shape)==3 and output_shape[0]==1 and output_shape[-1]==6 if end2end else
-                 len(output_shape)==3 and output_shape[:2]==[1,4+len(labels)])
-        if (inp.name, inp.shape, inp.type) != spec or not valid:
-            raise ValueError(f'{path.name} 需要 {width}×{height} 输入和未做 NMS 的 YOLO 输出')
-        session.run(None, {inp.name: np.zeros(inp.shape, np.uint8 if packed else np.float32)})
-        events = json.loads(Path(session.end_profiling()).read_text('utf8'))
-        if not any(e.get('args', {}).get('provider') == 'DmlExecutionProvider' for e in events):
-            raise RuntimeError('没有检测到 DirectML 计算节点，请检查显卡编号和驱动')
-    return Detector(session, name, labels, packed, size=(width,height),fp32_weights=fp32_weights,
-                    end2end=end2end)
 
 
 def resized_size(w, h, size=(WIDTH,HEIGHT)):
@@ -277,8 +243,7 @@ def decode_end2end(raw, labels, size, resized, padding, threshold, head_threshol
     return sorted(boxes,key=lambda box:is_head(box.kind))
 
 
-def detect(model, img, threshold, source=None, *, head_threshold=None, head_size=100, timings=None,
-           cuda_preprocess=False):
+def detect(model, img, threshold, source=None, *, head_threshold=None, head_size=100, timings=None):
     if model.fixed_center:
         live=isinstance(img,np.ndarray)
         actual=(img.shape[1],img.shape[0]) if live else img.size
@@ -300,10 +265,10 @@ def detect(model, img, threshold, source=None, *, head_threshold=None, head_size
             else:
                 from PIL import ImageOps
                 img=ImageOps.expand(img,(left,top,right,bottom),fill=(114,114,114))
-        boxes=detect_single(model,img,threshold,square,head_threshold,head_size,timings,cuda_preprocess)
+        boxes=detect_single(model,img,threshold,square,head_threshold,head_size,timings)
         if model.head_model:
             extra=[] if timings is not None else None
-            boxes.extend(detect_single(model.head_model,img,threshold,square,head_threshold,head_size,extra,cuda_preprocess))
+            boxes.extend(detect_single(model.head_model,img,threshold,square,head_threshold,head_size,extra))
             if extra:timings[1]=extra[1]
         if (w,h)!=square:
             clipped=[]
@@ -314,17 +279,17 @@ def detect(model, img, threshold, source=None, *, head_threshold=None, head_size
                     clipped.append(Box(l+x,t+y,r+x,b+y,s,k))
             return clipped
         return [Box(l+x,t+y,r+x,b+y,s,k) for l,t,r,b,s,k in boxes]
-    boxes = detect_single(model,img,threshold,source,head_threshold,head_size,timings,cuda_preprocess)
+    boxes = detect_single(model,img,threshold,source,head_threshold,head_size,timings)
     if model.head_model is not None:
         aux = [] if timings is not None else None
-        others = detect_single(model.head_model,img,threshold,source,head_threshold,head_size,aux,cuda_preprocess)
+        others = detect_single(model.head_model,img,threshold,source,head_threshold,head_size,aux)
         boxes.extend(box for box in others if box.kind==HEAD)
         if aux:
             timings[1] = aux[1]
     return boxes
 
 
-def detect_single(model,img,threshold,source,head_threshold,head_size,timings,cuda_preprocess):
+def detect_single(model,img,threshold,source,head_threshold,head_size,timings):
     live = isinstance(img, np.ndarray)
     w, h = source or ((img.shape[1], img.shape[0]) if live else img.size)
     width,height = model.size
@@ -332,20 +297,9 @@ def detect_single(model,img,threshold,source,head_threshold,head_size,timings,cu
     a,b=model.size if model.fixed_center and width==height else resized_size(w,h,model.size)
     dx, dy = (width-a)//2, (height-b)//2
     session = model.session
-    on_device = (cuda_preprocess and live and model.backend=='TensorRT'
-                 and session.preprocessor is not None)
-    if on_device:
-        try:
-            session.preprocessor.prepare(img,(a,b))
-        except CudaContextError:
-            raise
-        except (RuntimeError,ValueError,OSError) as exc:
-            session.disable_preprocessor(exc)
-            on_device=False
-    if not on_device:
-        x=prepare_cpu(model,img,a,b)
+    x=prepare_cpu(model,img,a,b)
     if timings is not None: prepared = perf_counter()
-    raw = (session.infer() if on_device else session.run(None, {'rgb' if model.packed else 'images': x}))[0][0]
+    raw = session.run(None, {'rgb' if model.packed else 'images': x})[0][0]
     if timings is not None:
         inferred = perf_counter()
         timings.extend((prepared, inferred))
