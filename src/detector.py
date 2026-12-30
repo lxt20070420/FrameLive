@@ -1,7 +1,5 @@
 from dataclasses import dataclass
 import json
-import sys
-import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -17,8 +15,7 @@ cv2.setNumThreads(2 if os.getenv('FRAME_CV_THREADS') == '2' else 4)
 local = threading.local()
 WIDTH, HEIGHT = 960, 544
 VALORANT_SIZES = {416:416, 640:384, WIDTH:HEIGHT, 1280:736}
-ROOT = (Path(sys.executable).resolve().parents[3] if sys.platform=='darwin' and getattr(sys,'frozen',False)
-        else Path(__file__).resolve().parents[1])
+ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / 'models'
 GAMES = {'valorant':'无畏契约', 'wa_raw':'无畏契约 · YOLO26s 416 单模型',
          'finals':'THE FINALS', 'delta':'三角洲行动 · PC'}
@@ -97,38 +94,6 @@ def counts(boxes):
         return ' · '.join(f'{name} {kinds.count(name)}' for name in WA_CLASSES if name in kinds)
     heads = sum(is_head(box.kind) for box in boxes)
     return f'其他 {len(boxes)-heads} · 头部 {heads}'
-
-
-def _apple_session(path, size, packed=False):
-    cfg = ort.SessionOptions()
-    cfg.intra_op_num_threads = 4
-    cpu = 'CPUExecutionProvider'
-    ep = 'CoreMLExecutionProvider'
-    if ep in ort.get_available_providers():
-        try:
-            with path.open('rb') as src:
-                digest = hashlib.file_digest(src, 'sha256').hexdigest()
-            cache = Path.home()/'Library/Caches/FrameLive'/ort.__version__/digest
-            cache.mkdir(parents=True, exist_ok=True)
-            options = {'ModelFormat':'MLProgram', 'MLComputeUnits':'ALL',
-                       'RequireStaticInputShapes':'1', 'ModelCacheDirectory':str(cache)}
-            # Check actual node execution, not just provider registration.
-            with tempfile.TemporaryDirectory() as tmp:
-                cfg.enable_profiling = True
-                cfg.profile_file_prefix = str(Path(tmp)/'coreml')
-                session = ort.InferenceSession(str(path),cfg,providers=[(ep,options),cpu])
-                session.disable_fallback()
-                w,h=(size,size) if isinstance(size,int) else size
-                sample={'rgb':np.zeros((1,h,w,3),np.uint8)} if packed else {'images':np.zeros((1,3,h,w),np.float32)}
-                session.run(None,sample)
-                events = json.loads(Path(session.end_profiling()).read_text('utf8'))
-                if any(row.get('args',{}).get('provider') == ep for row in events):
-                    return session, 'Core ML + CPU'
-                return session, 'CPU'
-        except Exception as exc:
-            print(f'Core ML 加载失败，改用 CPU · {exc}',flush=True)
-    cfg.enable_profiling = False
-    return ort.InferenceSession(str(path),cfg,providers=[cpu]), 'CPU'
 
 
 def load_red640(index):

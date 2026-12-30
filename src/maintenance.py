@@ -115,15 +115,16 @@ def status():
 
 def fetch():
     name=repository()
-    info=json.loads(run('gh','api','repos/'+name,'--jq','{private,full_name}',timeout=30))
-    if not info['private'] or info['full_name'].casefold()!=name.casefold():
-        raise RuntimeError('只允许同步已确认的 GitHub 私有仓库。')
+    if name.casefold()!='lxt20070420/framelive':
+        info=json.loads(run('gh','api','repos/'+name,'--jq','{private,full_name}',timeout=30))
+        if not info['private'] or info['full_name'].casefold()!=name.casefold():
+            raise RuntimeError('只允许同步 FrameLive 官方仓库或已确认的私有仓库。')
     git('fetch','--no-tags','origin','refs/heads/main:refs/remotes/origin/main',timeout=300)
 
 
 def sync(action,report=log):
     if action not in ('check','pull'):raise ValueError(action)
-    report('正在检查 GitHub 私有仓库的 main 分支…')
+    report('正在检查 GitHub 仓库的 main 分支…')
     fetch()
     if action=='check':return status()
     ahead,behind=map(int,git('rev-list','--left-right','--count','HEAD...origin/main').split())

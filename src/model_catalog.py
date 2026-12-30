@@ -5,12 +5,11 @@ from functools import lru_cache
 import hashlib
 import json
 import os
-import sys
 import tempfile
 import onnxruntime as ort
 
 from detector import (ROOT, MODELS, RED_SIZES, RED_NAMES, RED_PATH, red_path, Detector, CudaContextError,
-                      HEAD, BODY, HEAD_VIEW, ClassLabel, _load_gpu, _apple_session)
+                      HEAD, BODY, HEAD_VIEW, ClassLabel, _load_gpu)
 
 DUAL = '@dual416'
 PRIMARY = '7-wa-v26s-416x.onnx'
@@ -233,9 +232,6 @@ def load_selection(choice,index,previous=None,old=None):
     w,h=spec.size
     args=dict(name=path.stem,labels=labels,packed=spec.packed,size=spec.size,
               fp32_weights=not path.stem.endswith('-fp16'),end2end=spec.end2end,fixed_center=True)
-    if sys.platform=='darwin':
-        session,backend=_apple_session(path,spec.size,spec.packed)
-        return Detector(session,backend=backend,**args)
     saved=compatibility().get(spec.file)
     safe=cuda_failed or (saved and saved==fingerprint(path,spec.stamp))
     if not safe and os.getenv('FRAME_FP32')!='1' and os.getenv('FRAME_ENGINE','tensorrt').lower()!='directml':

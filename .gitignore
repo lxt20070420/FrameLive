@@ -22,8 +22,7 @@ settings*.json
 gpu-compat.json
 /profiles/*
 !/profiles/.gitkeep
-/profiles-mac/*
-!/profiles-mac/.gitkeep
+profiles-mac/
 recordings/
 benchmark*.json
 .framelive/

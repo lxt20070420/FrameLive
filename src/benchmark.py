@@ -4,7 +4,6 @@ import json
 import os
 import platform
 import subprocess
-import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -39,8 +38,7 @@ def samples(video):
 
 def hardware(index):
     try:
-        cmd = (['sysctl','-n','machdep.cpu.brand_string'] if sys.platform=='darwin' else
-               ['nvidia-smi','-i',str(index),'--query-gpu=name','--format=csv,noheader'])
+        cmd = ['nvidia-smi','-i',str(index),'--query-gpu=name','--format=csv,noheader']
         return subprocess.check_output(cmd,timeout=4,text=True).strip()
     except (OSError,subprocess.SubprocessError):
         return platform.machine()
@@ -86,7 +84,7 @@ def run(video=None, progress=print, rounds=3, iterations=240, warmup=40):
             p50_ms=round(float(np.percentile(times[n],50)),3),
             p95_ms=round(float(np.percentile(times[n],95)),3)))
     report['models'].sort(key=lambda m:m['fps'],reverse=True)
-    dest = ROOT/('benchmark-mac.json' if sys.platform=='darwin' else 'benchmark-win.json')
+    dest = ROOT/'benchmark-win.json'
     dest.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
     return report
 

@@ -94,7 +94,7 @@ class Updates(QDialog):
         buttons(('检查更新',lambda:self.run_job(lambda out:ops.sync('check',out))),('拉取更新',lambda:self.run_job(lambda out:ops.sync('pull',out))),
                 ('登录 GitHub',self.login))
         if not (ops.ROOT/'.git').exists():
-            hint('本目录没有 Git 记录。请从 GitHub 私有仓库克隆项目后再拉取更新。')
+            hint('本目录没有 Git 记录。请从 GitHub 克隆项目后再拉取更新。')
         self.pull=QCheckBox('启动时自动拉取')
         self.pull.setChecked(ops.prefs()['pull'])
         self.pull.toggled.connect(self.save)
